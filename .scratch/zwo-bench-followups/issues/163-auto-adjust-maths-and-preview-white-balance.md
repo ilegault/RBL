@@ -1,6 +1,6 @@
 # 163: The auto-exposure and white-balance maths, and the Preview's white balance
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
