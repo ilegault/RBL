@@ -90,6 +90,7 @@ from rbl.capture.camera import (
     CaptureCamera,
     FakeCamera,
     ZwoCamera,
+    load_zwo_library,
 )
 from rbl.capture.recording import (
     CUP_POSITION_UNKNOWN,
@@ -1146,9 +1147,7 @@ def main(argv: list[str]) -> int:
             send({"type": "fatal", "message": f"ZWO SDK library not found: {args.sdk_dll}"})
             return 1
         try:
-            import zwoasi
-
-            zwoasi.init(args.sdk_dll)
+            zwoasi = load_zwo_library(args.sdk_dll)
             camera_list = zwoasi.list_cameras()
         except Exception as exc:
             send({"type": "fatal", "message": str(exc)})

@@ -14,7 +14,12 @@ environments without the native DLL can freely import and inspect the module.
 """
 from __future__ import annotations
 
+import ctypes
+import importlib
+import logging
+import os
 import time
+import types
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
@@ -26,6 +31,34 @@ from rbl.config.capture_config import (
     ZWO_GAIN_DEFAULT,
 )
 from rbl.hardware.capture_protocol import snap_roi
+
+_log = logging.getLogger("rbl.capture")
+
+
+def import_quietly(module_name: str) -> types.ModuleType:
+    """Import a module while suppressing WARNING-level logging during import."""
+    logging.disable(logging.WARNING)
+    try:
+        return importlib.import_module(module_name)
+    finally:
+        logging.disable(logging.NOTSET)
+
+
+def load_zwo_library(sdk_dll: str) -> types.ModuleType:
+    """Import zwoasi quietly and ensure it initializes the explicit SDK DLL path."""
+    zwoasi = import_quietly("zwoasi")
+    lib = getattr(zwoasi, "zwolib", None)
+    if lib is not None:
+        loaded_name = getattr(lib, "_name", "") or ""
+        if os.path.normcase(os.path.abspath(loaded_name)) != os.path.normcase(
+            os.path.abspath(sdk_dll)
+        ):
+            zwoasi.zwolib = None  # type: ignore[attr-defined]
+    zwoasi.init(sdk_dll)
+    loaded_lib = getattr(zwoasi, "zwolib", None)
+    loaded_path = getattr(loaded_lib, "_name", sdk_dll) if loaded_lib is not None else sdk_dll
+    _log.info("ZWO library loaded: %s", loaded_path)
+    return zwoasi
 
 
 class CameraLost(Exception):
@@ -227,6 +260,17 @@ class ZwoCamera:
     behind CaptureCamera. ZwoCamera wraps the third-party zwoasi 0.2.0 wrapper
     around ASICamera2.dll.
 
+    On import, zwoasi 0.2.0 searches PATH for ASICamera2.dll and logs a root
+    WARNING if none is found, or caches the wrong DLL in zwoasi.zwolib (causing
+    subsequent init(path) calls to no-op). ZwoCamera.open therefore uses
+    load_zwo_library() to suppress the import-time warning, drop any pre-loaded
+    handle whose path differs from sdk_dll, and explicitly initialize sdk_dll.
+
+    Serial resolution order in open():
+    1. ASIGetSerialNumber(camera_id, 8-byte buffer) -> 16 uppercase hex chars.
+    2. Camera.get_id() fallback (with a WARNING logged).
+    3. CameraID property fallback (with a WARNING logged).
+
     CONFIRMED ZWOASI 0.2.0 SHAPE
     -----------------------------
     Confirmed from zwoasi 0.2.0 installed package (__init__.py):
@@ -266,27 +310,43 @@ class ZwoCamera:
 
     def open(self, index: int) -> None:
         """Open the camera by index with explicit SDK DLL path."""
-        import zwoasi
-
-        zwoasi.init(self._sdk_dll)
+        zwoasi = load_zwo_library(self._sdk_dll)
         self._cam = zwoasi.Camera(index)
 
         prop = self._cam.get_camera_property()
         model = str(prop.get("Name", "ZWO ASI"))
 
-        # Serial from library: get_id() or CameraID fallback
+        # Serial from library: ASIGetSerialNumber -> get_id() -> CameraID fallback
         serial = ""
         try:
-            raw_id = self._cam.get_id()
-            if raw_id is not None:
-                serial = str(raw_id).strip()
-        except Exception:
+            sn = (ctypes.c_ubyte * 8)()
+            rc = zwoasi.zwolib.ASIGetSerialNumber(self._cam.id, sn)
+            if rc == 0:
+                serial = bytes(sn).hex().upper()
+        except AttributeError:
             pass
         if not serial:
-            serial = str(prop.get("CameraID", ""))
+            try:
+                raw_id = self._cam.get_id()
+                if raw_id is not None:
+                    serial = str(raw_id).strip()
+            except Exception:
+                pass
+            if not serial:
+                serial = str(prop.get("CameraID", ""))
+            _log.warning("ZWO serial number unavailable; using %s", serial)
 
-        # SDK version: zwoasi exposes __version__; ASICamera2 C SDK version is not exposed by 0.2.0
-        sdk_version = getattr(zwoasi, "sdk_version", getattr(zwoasi, "__version__", "0.2.0"))
+        # SDK version from ASIGetSDKVersion, or unknown with zwoasi wrapper version
+        try:
+            fn = zwoasi.zwolib.ASIGetSDKVersion
+            fn.restype = ctypes.c_char_p
+            raw_ver = fn()
+            if raw_ver is not None:
+                sdk_version = raw_ver.decode("ascii", "replace").strip()
+            else:
+                sdk_version = f"unknown (zwoasi {zwoasi.__version__})"
+        except AttributeError:
+            sdk_version = f"unknown (zwoasi {zwoasi.__version__})"
 
         sensor_width = int(prop.get("MaxWidth", 0))
         sensor_height = int(prop.get("MaxHeight", 0))

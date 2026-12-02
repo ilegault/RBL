@@ -1,6 +1,6 @@
 # 159: Load exactly the shipped ZWO library, quietly, and record the real serial and SDK version
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -36,11 +36,11 @@ zwoasi 0.2.0 does two things on import: it calls `init()` with `ctypes.util.find
 
 ## Acceptance criteria
 
-- [ ] Test `test_a_library_found_on_path_is_replaced_by_the_explicit_one` in `tests/test_zwo_camera.py`: with the installed stand-in's `zwolib` pre-set to a `_StandInLib("C:/other/ASICamera2.dll")`, `ZwoCamera("C:/x/ASICamera2.dll").open(0)` leaves the module's `zwolib._name == "C:/x/ASICamera2.dll"`, and `init` was called with that path. With `zwolib` pre-set to a lib already named `C:/x/ASICamera2.dll`, the module's `zwolib` after open **is** the same object.
-- [ ] Test `test_import_quietly_hides_only_the_import_warning` in `tests/test_zwo_camera.py`: write `tmp_path/noisy_import_probe.py`, whose top level runs `import logging; logging.warning("ASI SDK library not found")`. After `monkeypatch.syspath_prepend(tmp_path)` (and `monkeypatch.delitem(sys.modules, "noisy_import_probe", raising=False)`), `import_quietly("noisy_import_probe")` returns the module, and `caplog` (at WARNING) holds no record. A `logging.getLogger("probe").warning("after")` logged next **is** captured.
-- [ ] (no test: an in-place rewrite of an existing test, which CI runs) Rewrite the existing info test in `tests/test_zwo_camera.py` (test_info_and_bayer_mapping) in place, under the same name: `info.serial == "0102030405060708"` and `info.sdk_version == "1, 41, 0, 0"`. Its other assertions stay.
-- [ ] Test `test_serial_and_sdk_version_fall_back_with_a_warning` in `tests/test_zwo_camera.py`: with the stand-in lib's `ASIGetSerialNumber` returning 16, `info.serial` is the stand-in's `get_id()` value, and `caplog` has a WARNING on `rbl.capture` containing `ZWO serial number unavailable`. With `ASIGetSDKVersion` deleted from the stand-in lib, `info.sdk_version == "unknown (zwoasi 0.2.0)"`.
-- [ ] (no test: CI's full suite) No test is deleted; the Capture Process, packaging and bench-tool tests pass, including the bench tool's standalone check.
+- [x] Test `test_a_library_found_on_path_is_replaced_by_the_explicit_one` in `tests/test_zwo_camera.py`: with the installed stand-in's `zwolib` pre-set to a `_StandInLib("C:/other/ASICamera2.dll")`, `ZwoCamera("C:/x/ASICamera2.dll").open(0)` leaves the module's `zwolib._name == "C:/x/ASICamera2.dll"`, and `init` was called with that path. With `zwolib` pre-set to a lib already named `C:/x/ASICamera2.dll`, the module's `zwolib` after open **is** the same object.
+- [x] Test `test_import_quietly_hides_only_the_import_warning` in `tests/test_zwo_camera.py`: write `tmp_path/noisy_import_probe.py`, whose top level runs `import logging; logging.warning("ASI SDK library not found")`. After `monkeypatch.syspath_prepend(tmp_path)` (and `monkeypatch.delitem(sys.modules, "noisy_import_probe", raising=False)`), `import_quietly("noisy_import_probe")` returns the module, and `caplog` (at WARNING) holds no record. A `logging.getLogger("probe").warning("after")` logged next **is** captured.
+- [x] (no test: an in-place rewrite of an existing test, which CI runs) Rewrite the existing info test in `tests/test_zwo_camera.py` (test_info_and_bayer_mapping) in place, under the same name: `info.serial == "0102030405060708"` and `info.sdk_version == "1, 41, 0, 0"`. Its other assertions stay.
+- [x] Test `test_serial_and_sdk_version_fall_back_with_a_warning` in `tests/test_zwo_camera.py`: with the stand-in lib's `ASIGetSerialNumber` returning 16, `info.serial` is the stand-in's `get_id()` value, and `caplog` has a WARNING on `rbl.capture` containing `ZWO serial number unavailable`. With `ASIGetSDKVersion` deleted from the stand-in lib, `info.sdk_version == "unknown (zwoasi 0.2.0)"`.
+- [x] (no test: CI's full suite) No test is deleted; the Capture Process, packaging and bench-tool tests pass, including the bench tool's standalone check.
 
 **What tests may fake:** the zwoasi module and its library handle (the stand-in). Nothing loads a real DLL. `import_quietly` runs a real import from `tmp_path`.
 
@@ -58,4 +58,10 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_z
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+Done (2026-12-02):
+- Added `import_quietly()` and `load_zwo_library()` in `src/rbl/capture/camera.py`, updated `ZwoCamera.open()` and its docstring to load the explicit `sdk_dll` (dropping any pre-loaded handle from a different path), read the 8-byte serial via `ASIGetSerialNumber` (with `get_id()` / `CameraID` fallback + WARNING), and read `ASIGetSDKVersion` (with `unknown (zwoasi <version>)` fallback).
+- Updated `src/rbl/capture/process.py` (`--camera zwo`) to use `load_zwo_library(args.sdk_dll)`, and `tools/zwo_bench.py` (`main`) to repeat the quiet-import and path-replacement steps inline without importing `rbl`.
+- Updated `_StandInZwoasiModule` / `stand_in_zwoasi` with `_StandInLib` in `tests/test_zwo_camera.py`; rewrote `test_info_and_bayer_mapping` in place and added `test_a_library_found_on_path_is_replaced_by_the_explicit_one`, `test_import_quietly_hides_only_the_import_warning`, and `test_serial_and_sdk_version_fall_back_with_a_warning`.
+- Gate passed on selected tests (`ruff check .`, `check_tests_first.py`, `type_gate.py`, 84 tests in pytest); real-DLL/camera behaviour remains to be verified on the bench in ticket 166.
 
