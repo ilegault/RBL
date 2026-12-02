@@ -385,6 +385,15 @@ camera. It runs in the background, started and stopped by the application, and h
 window of its own. The application sends it commands and shows what it sends back. It
 is never called "the recorder". See ADR 0008.
 
+**Heartbeat** — the short "still here" message the application sends the Capture Process
+every second. After 10 seconds of **heartbeat silence** the Capture Process closes its files,
+releases the camera and exits, because the application has gone. See ADR 0008.
+
+**Heartbeat silence** — time the Capture Process spent listening without receiving any
+command. A stretch in which the Capture Process itself was paused (a stalled machine, a slow
+command) counts as one second at most, because a paused Capture Process is no evidence that
+the application has gone.
+
 **Master Recording** — the full-quality frames the Capture Process writes to disk for a
 session: every pixel exactly as the camera delivered it, never converted, compressed or
 colour-corrected. It is the data. Everything else is a view of it.
