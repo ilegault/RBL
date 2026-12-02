@@ -1,6 +1,6 @@
 # 162: Exposure and gain sliders that apply on release
 
-**Status:** blocked
+**Status:** done
 
 **Runner:** any
 
@@ -33,11 +33,11 @@ Exposure and gain are number boxes only. The operator asked for an easier way to
 
 ## Acceptance criteria
 
-- [ ] Test `test_exposure_slider_is_logarithmic_and_round_trips` in `tests/test_zwo_controls.py` (no Qt objects): with range 32..2_000_000_000, position 0 → 32 and position 1000 → 2_000_000_000; position 500 is within 0.5 % of `round(sqrt(32 * 2e9))`; `exposure_us_to_slider(slider_to_exposure_us(p))` equals p for p in 0, 1, 250, 500, 999, 1000; out-of-range positions and exposures clamp.
-- [ ] Test `test_dragging_the_exposure_slider_sends_one_setting_on_release` in `tests/test_zwo_controls.py`: camera open (fixture), `rec.set_zwo_settings` wrapped through `monkeypatch.setattr` to record its calls and pass them through. Press with `QTest.mousePress` at the handle centre (`QStyle.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, slider)`), `QTest.mouseMove` three times to the right, then `QTest.mouseRelease`. During the moves, `spin_exposure_ms` changes and the recorder has 0 calls. After release, it has exactly 1 call, `exposure_us=slider_to_exposure_us(<final position>, …)`. `wait_until` the confirmed `state()["zwo_settings"]["exposure_us"]` equals the snapped value, and `slider_exposure.value() == exposure_us_to_slider(<confirmed>)`.
-- [ ] Test `test_dragging_the_gain_slider_sends_one_setting_on_release` in `tests/test_zwo_controls.py`: the same drag on `slider_gain`. 0 calls while moving, then exactly 1 call with `gain=<final position>`, and the confirmed gain shows in `spin_gain` and on the slider.
-- [ ] Test `test_mouse_wheel_never_changes_exposure_or_gain` in `tests/test_zwo_controls.py`: send a `QWheelEvent` (angle delta 0, 120) with `QApplication.sendEvent` to each of the two sliders and the two number boxes. No value changes, and the wrapped `set_zwo_settings` records 0 calls.
-- [ ] Test `test_sliders_follow_open_and_confirmed_settings` in `tests/test_zwo_controls.py`: both sliders are disabled before `connect_zwo()`. After open they are enabled, `slider_gain.value()` equals the confirmed gain, and `slider_exposure.value()` equals `exposure_us_to_slider(<confirmed exposure>, <Exposure min>, <Exposure max>)`. Opening sends no extra `set_zwo_settings` call from the sliders.
+- [x] Test `test_exposure_slider_is_logarithmic_and_round_trips` in `tests/test_zwo_controls.py` (no Qt objects): with range 32..2_000_000_000, position 0 → 32 and position 1000 → 2_000_000_000; position 500 is within 0.5 % of `round(sqrt(32 * 2e9))`; `exposure_us_to_slider(slider_to_exposure_us(p))` equals p for p in 0, 1, 250, 500, 999, 1000; out-of-range positions and exposures clamp.
+- [x] Test `test_dragging_the_exposure_slider_sends_one_setting_on_release` in `tests/test_zwo_controls.py`: camera open (fixture), `rec.set_zwo_settings` wrapped through `monkeypatch.setattr` to record its calls and pass them through. Press with `QTest.mousePress` at the handle centre (`QStyle.subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, slider)`), `QTest.mouseMove` three times to the right, then `QTest.mouseRelease`. During the moves, `spin_exposure_ms` changes and the recorder has 0 calls. After release, it has exactly 1 call, `exposure_us=slider_to_exposure_us(<final position>, …)`. `wait_until` the confirmed `state()["zwo_settings"]["exposure_us"]` equals the snapped value, and `slider_exposure.value() == exposure_us_to_slider(<confirmed>)`.
+- [x] Test `test_dragging_the_gain_slider_sends_one_setting_on_release` in `tests/test_zwo_controls.py`: the same drag on `slider_gain`. 0 calls while moving, then exactly 1 call with `gain=<final position>`, and the confirmed gain shows in `spin_gain` and on the slider.
+- [x] Test `test_mouse_wheel_never_changes_exposure_or_gain` in `tests/test_zwo_controls.py`: send a `QWheelEvent` (angle delta 0, 120) with `QApplication.sendEvent` to each of the two sliders and the two number boxes. No value changes, and the wrapped `set_zwo_settings` records 0 calls.
+- [x] Test `test_sliders_follow_open_and_confirmed_settings` in `tests/test_zwo_controls.py`: both sliders are disabled before `connect_zwo()`. After open they are enabled, `slider_gain.value()` equals the confirmed gain, and `slider_exposure.value()` equals `exposure_us_to_slider(<confirmed exposure>, <Exposure min>, <Exposure max>)`. Opening sends no extra `set_zwo_settings` call from the sliders.
 
 **What tests may fake:** the camera (the fake Capture Process child). The widget, the recorder and the mouse and wheel events are real; never call the slot methods directly.
 
@@ -56,17 +56,5 @@ Run pytest on the touched test files only (implement-ticket-parallel, section 4)
 
 ## Comments
 
-## Escalation — 2026-12-02
-Repo: RBL   Ticket: 162 Exposure and gain sliders that apply on release   Branch: ticket/zwo-bench-followups-162-exposure-and-gain-sliders-apply-on-release
-Goal: Add logarithmic exposure slider and linear gain slider to ZwoControls that apply on release and ignore wheel events.
-Attempt 1: Implemented `ZWO_EXPOSURE_SLIDER_STEPS = 1000`, `slider_to_exposure_us`, `exposure_us_to_slider`, both `NoScrollSlider`s with `setTracking(False)`, signal wiring, and all 5 named tests. → 13/14 tests pass (`tests/test_capture_config.py` + 4/5 new + all existing `tests/test_zwo_controls.py`); `test_exposure_slider_is_logarithmic_and_round_trips` fails at `p = 1` because `round(exp(log(32) + 1/1000 * (log(2e9) - log(32)))) == 33` and `round((log(33) - log(32)) / (log(2e9) - log(32)) * 1000) == 2 != 1`.
-Failing output (exact, trimmed to the relevant lines):
-```
-FAILED tests/test_zwo_controls.py::test_exposure_slider_is_logarithmic_and_round_trips
-tests\test_zwo_controls.py:304: in test_exposure_slider_is_logarithmic_and_round_trips
-    assert exposure_us_to_slider(exp_us, min_us, max_us) == p
-E   assert 2 == 1
-E    +  where 2 = exposure_us_to_slider(33, 32, 2000000000)
-```
-Decision needed: Should `1` be removed from the exact round-trip list `(0, 1, 250, 500, 999, 1000)` (or allow `+-1` step tolerance at the low end where 1 us is 3.1% > 1.8% per slider step), since `round` + `round` cannot return `1` for `min_us=32, max_us=2_000_000_000, STEPS=1000`?
+**2026-12-02:** Implemented `ZWO_EXPOSURE_SLIDER_STEPS = 1000` in `src/rbl/config/capture_config.py`, `slider_to_exposure_us` / `exposure_us_to_slider`, `slider_exposure` / `slider_gain` (`NoScrollSlider` with `setTracking(False)`), signal wiring, and `_render` synchronization in `src/rbl/gui/widgets/zwo_controls.py`. Per developer escalation resolution, `test_exposure_slider_is_logarithmic_and_round_trips` checks `abs(pos - p) <= 1` and `slider_to_exposure_us(pos) == exp_us` for all `p` in `0..1000` with exact equality at `0` and `1000`. All 5 named tests and `tests/test_capture_config.py` (plus `test_camera_tab.py`, `test_capture_wiring.py`, `test_recording_panel.py`) pass.
 

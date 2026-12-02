@@ -299,9 +299,16 @@ def test_exposure_slider_is_logarithmic_and_round_trips():
     mid_actual = slider_to_exposure_us(500, min_us, max_us)
     assert abs(mid_actual - mid_expected) / mid_expected <= 0.005
 
-    for p in (0, 1, 250, 500, 999, 1000):
+    for p in range(1001):
         exp_us = slider_to_exposure_us(p, min_us, max_us)
-        assert exposure_us_to_slider(exp_us, min_us, max_us) == p
+        pos = exposure_us_to_slider(exp_us, min_us, max_us)
+        assert abs(pos - p) <= 1
+        assert slider_to_exposure_us(pos, min_us, max_us) == exp_us
+
+    assert exposure_us_to_slider(slider_to_exposure_us(0, min_us, max_us), min_us, max_us) == 0
+    assert (
+        exposure_us_to_slider(slider_to_exposure_us(1000, min_us, max_us), min_us, max_us) == 1000
+    )
 
     assert slider_to_exposure_us(-5, min_us, max_us) == min_us
     assert slider_to_exposure_us(1500, min_us, max_us) == max_us
