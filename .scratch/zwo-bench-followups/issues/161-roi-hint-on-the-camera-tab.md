@@ -1,6 +1,6 @@
 # 161: The Camera tab says how to make an ROI
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -32,10 +32,10 @@ On the bench, the operator's first instinct was to press **Apply ROI** to start 
 
 ## Acceptance criteria
 
-- [ ] Test `test_roi_hint_says_draw_first` in `tests/test_camera_tab.py`: ZWO camera open at the full sensor with no Last ROI (`_open_full_sensor`). `tab.lbl_roi_hint.isHidden()` is False, its text is `Draw a box on the Preview to start an ROI.`, and `btn_apply_roi` is disabled.
-- [ ] Test `test_roi_hint_follows_the_draft_and_the_recording_lock` in `tests/test_camera_tab.py`: after drawing with real mouse events (as `_draw_half` does), the text is `Drag inside to move, drag a corner to resize, then Apply ROI.`. After clicking Discard (`QTest.mouseClick`), it is the draw-first text again. After starting ZWO video as test_drawing_is_off_while_recording does, it is `ROI is locked while video records.`.
-- [ ] Test `test_roi_hint_is_hidden_for_the_usb_camera` in `tests/test_camera_tab.py`: with the camera kind USB (or ZWO not open), `tab.lbl_roi_hint.isHidden()` is True.
-- [ ] (no test: CI's full suite) No test is deleted; the existing Camera tab tests pass.
+- [x] Test `test_roi_hint_says_draw_first` in `tests/test_camera_tab.py`: ZWO camera open at the full sensor with no Last ROI (`_open_full_sensor`). `tab.lbl_roi_hint.isHidden()` is False, its text is `Draw a box on the Preview to start an ROI.`, and `btn_apply_roi` is disabled.
+- [x] Test `test_roi_hint_follows_the_draft_and_the_recording_lock` in `tests/test_camera_tab.py`: after drawing with real mouse events (as `_draw_half` does), the text is `Drag inside to move, drag a corner to resize, then Apply ROI.`. After clicking Discard (`QTest.mouseClick`), it is the draw-first text again. After starting ZWO video as test_drawing_is_off_while_recording does, it is `ROI is locked while video records.`.
+- [x] Test `test_roi_hint_is_hidden_for_the_usb_camera` in `tests/test_camera_tab.py`: with the camera kind USB (or ZWO not open), `tab.lbl_roi_hint.isHidden()` is True.
+- [x] (no test: CI's full suite) No test is deleted; the existing Camera tab tests pass.
 
 **What tests may fake:** the camera (the fake Capture Process, as the `zwo_tab` fixture does). The tab, the recorder and the mouse events are real.
 
@@ -53,4 +53,9 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_c
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+Summary (2026-12-02):
+- Added `lbl_roi_hint` in `src/rbl/gui/camera_tab.py` (`_make_roi_row`, `theme.NEUTRAL`), `_roi_locked` tracking in `_update_draft`, state-driven hint text/visibility in `_sync_draft_buttons`, module-level hint constants, and updated the module docstring.
+- Added `test_roi_hint_says_draw_first`, `test_roi_hint_follows_the_draft_and_the_recording_lock`, and `test_roi_hint_is_hidden_for_the_usb_camera` in `tests/test_camera_tab.py` covering criteria 1–3; existing Camera tab and RecordingPanel tests pass.
+- Bench check on the real ZWO camera is covered by ticket 166.
 

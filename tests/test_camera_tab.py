@@ -528,3 +528,55 @@ def test_dragging_sends_nothing_until_apply(zwo_tab):
     tab.btn_apply_roi.click()
     assert wait_until(lambda: _confirmed_roi(rec) == expected)
 
+
+def test_roi_hint_says_draw_first(zwo_tab):
+    tab, rec = zwo_tab
+    _open_full_sensor(tab, rec)
+
+    assert not tab.lbl_roi_hint.isHidden()
+    assert tab.lbl_roi_hint.text() == "Draw a box on the Preview to start an ROI."
+    assert not tab.btn_apply_roi.isEnabled()
+
+
+def test_roi_hint_follows_the_draft_and_the_recording_lock(zwo_tab):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from tests.qt_wait import wait_until
+
+    tab, rec = zwo_tab
+    _open_full_sensor(tab, rec)
+
+    _draw_half(tab)
+    assert (tab.lbl_roi_hint.text()
+            == "Drag inside to move, drag a corner to resize, then Apply ROI.")
+
+    QTest.mouseClick(tab.btn_discard_roi, Qt.MouseButton.LeftButton)
+    assert tab.lbl_roi_hint.text() == "Draw a box on the Preview to start an ROI."
+
+    rec.start()
+    assert rec.start_video()
+    assert wait_until(lambda: rec.state()["zwo_recording"])
+    assert not tab.lbl_roi_hint.isHidden()
+    assert tab.lbl_roi_hint.text() == "ROI is locked while video records."
+
+    rec.stop_video()
+    assert wait_until(lambda: not rec.state()["zwo_recording"])
+    rec.stop()
+
+
+def test_roi_hint_is_hidden_for_the_usb_camera(zwo_tab):
+    from tests.qt_wait import wait_until
+
+    tab, rec = zwo_tab
+    # ZWO selected but not open yet: hint is hidden.
+    assert tab.lbl_roi_hint.isHidden()
+
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert not tab.lbl_roi_hint.isHidden()
+
+    rec.set_camera_kind("usb")
+    assert tab.lbl_roi_hint.isHidden()
+
+
