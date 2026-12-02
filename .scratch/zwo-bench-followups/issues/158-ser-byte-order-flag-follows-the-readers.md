@@ -1,6 +1,6 @@
 # 158: SER files say "little-endian" the way SER readers expect
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
