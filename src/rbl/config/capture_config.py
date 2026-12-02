@@ -20,6 +20,9 @@ CAPTURE_PROTOCOL_VERSION = 1
 CAPTURE_DISK_STOP_BYTES = 20 * 1024**3
 CAPTURE_HEARTBEAT_INTERVAL_S = 1.0
 CAPTURE_HEARTBEAT_TIMEOUT_S = 10.0
+# Longest gap between two main-loop passes that counts as heartbeat silence;
+# a longer gap means the Capture Process was paused, not listening.
+CAPTURE_HEARTBEAT_MAX_COUNTED_GAP_S = 1.0
 CAPTURE_STATUS_INTERVAL_S = 1.0
 CAPTURE_PREVIEW_MAX_FPS = 5.0
 CAPTURE_PREVIEW_MAX_WIDTH_PX = 960

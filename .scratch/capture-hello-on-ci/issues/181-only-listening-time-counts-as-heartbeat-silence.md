@@ -1,6 +1,6 @@
 # 181: Only time the Capture Process spends listening counts as heartbeat silence
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -90,25 +90,25 @@ pass of the main loop, not at construction. Any command still resets it, as toda
 
 ## Acceptance criteria
 
-- [ ] Test `test_a_listening_gap_counts_at_most_one_second` in `tests/test_capture_heartbeat_silence.py`:
+- [x] Test `test_a_listening_gap_counts_at_most_one_second` in `tests/test_capture_heartbeat_silence.py`:
       `counted_silence_s(0.02) == 0.02`, `counted_silence_s(1.0) == 1.0`,
       `counted_silence_s(30.0) == 1.0` and `counted_silence_s(-0.5) == 0.0`.
-- [ ] Test `test_a_pause_before_the_loop_starts_is_not_heartbeat_silence` in
+- [x] Test `test_a_pause_before_the_loop_starts_is_not_heartbeat_silence` in
       `tests/test_capture_heartbeat_silence.py`: the process is constructed with the clock at 0.0, then
       `clock.t = 30.0` is set **before** the thread starts. After hello appears in `sent` and a further
       0.5 s of real time, the thread is still alive and `caplog.text` does not contain
       "Heartbeat timed out". (Today the process ends on its first loop pass.)
-- [ ] Test `test_a_pause_while_listening_counts_one_second_and_silence_still_ends_it` in
+- [x] Test `test_a_pause_while_listening_counts_one_second_and_silence_still_ends_it` in
       `tests/test_capture_heartbeat_silence.py`: after hello, `clock.t += 30.0` (the pause), then 0.3 s
       of real time: the thread is alive. Then 32 steps of `clock.t += 0.25` with a 0.05 s real sleep
       after each (8 s of listening): the thread is still alive and `caplog.text` does not contain
       "Heartbeat timed out". Then keep stepping `clock.t += 0.25` every 0.05 s until the thread ends or
       10 s of real time pass: the thread has ended, before any `shutdown` was queued, and `caplog.text`
       contains "Heartbeat timed out (10.0 s)".
-- [ ] (no test: an in-place rewrite of an existing test, which CI runs) `EXPECTED` in
+- [x] (no test: an in-place rewrite of an existing test, which CI runs) `EXPECTED` in
       `tests/test_capture_config.py` gains `"CAPTURE_HEARTBEAT_MAX_COUNTED_GAP_S": 1.0`, so
       test_numbers_only checks the new constant.
-- [ ] (no test: CI's full suite) No test is deleted, and every existing test passes unchanged,
+- [x] (no test: CI's full suite) No test is deleted, and every existing test passes unchanged,
       including test_heartbeat_keeps_alive_and_its_loss_ends_the_process and
       test_heartbeat_loss_closes_files_and_exits in `tests/test_capture_process.py`.
 
@@ -135,3 +135,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_c
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-02: Added `CAPTURE_HEARTBEAT_MAX_COUNTED_GAP_S = 1.0` in `src/rbl/config/capture_config.py`, `counted_silence_s` in `src/rbl/capture/process.py`, and updated `CaptureProcess` to accumulate capped listening silence starting on the first main-loop pass rather than comparing against construction time. Covered by `tests/test_capture_heartbeat_silence.py` (3 new tests, all seen failing before implementation) and `tests/test_capture_config.py::test_numbers_only`, plus the 11-file capture test selection (172 passed).

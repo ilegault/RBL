@@ -43,6 +43,16 @@ ending paths ignore a broken pipe, because the application may be the thing that
 A killed process loses at most the frames written since the last header refresh from the
 SER's frame count, never the frames before it.
 
+HEARTBEAT SILENCE (ticket 181)
+------------------------------
+Heartbeat silence is time the Capture Process spent listening without receiving any
+command, so a gap between two main-loop passes counts at most
+``CAPTURE_HEARTBEAT_MAX_COUNTED_GAP_S`` and the silence clock starts at the first
+pass. When the Capture Process itself was paused (seen in CI on PR 245 when it ended
+itself with heartbeats already waiting, and on the lab PC during a disk or USB stall),
+counting the pause as silence would end a recording while the application is alive.
+The 10 s heartbeat timeout of ADR 0008 decision 5 is unchanged.
+
 PHOTOS AND DARK FRAMES (ticket 68)
 ----------------------------------
 ``photo`` and ``take_darks`` register a *still job*. The acquisition thread feeds each
@@ -109,6 +119,7 @@ from rbl.config.capture_config import (
     CAPTURE_CAMERA_LOST_TIMEOUTS,
     CAPTURE_DISK_STOP_BYTES,
     CAPTURE_FRAME_TIMEOUT_MIN_MS,
+    CAPTURE_HEARTBEAT_MAX_COUNTED_GAP_S,
     CAPTURE_HEARTBEAT_TIMEOUT_S,
     CAPTURE_KEEP_ONE_IN_N_DEFAULT,
     CAPTURE_PREVIEW_JPEG_QUALITY,
@@ -225,6 +236,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def counted_silence_s(gap_s: float) -> float:
+    """Return the portion of a main-loop gap that counts as heartbeat silence."""
+    return min(max(gap_s, 0.0), CAPTURE_HEARTBEAT_MAX_COUNTED_GAP_S)
+
+
 class CaptureProcess:
     """Orchestrates camera acquisition, command dispatch, and notifications."""
 
@@ -259,7 +275,8 @@ class CaptureProcess:
         self._preview_mode = PREVIEW_MODE_DEFAULT
         self._preview_brightness = PREVIEW_BRIGHTNESS_DEFAULT
 
-        self._last_heartbeat_time = self._monotonic()
+        self._heartbeat_silence_s = 0.0
+        self._last_loop_time: float | None = None
         self._last_status_time = 0.0
         self._last_preview_time = 0.0
 
@@ -335,9 +352,12 @@ class CaptureProcess:
 
         while self._running:
             now = self._monotonic()
+            if self._last_loop_time is not None:
+                self._heartbeat_silence_s += counted_silence_s(now - self._last_loop_time)
+            self._last_loop_time = now
 
             # Heartbeat check
-            if now - self._last_heartbeat_time > self._heartbeat_timeout_s:
+            if self._heartbeat_silence_s > self._heartbeat_timeout_s:
                 _log.warning(
                     "Heartbeat timed out (%.1f s); shutting down cleanly",
                     self._heartbeat_timeout_s,
@@ -348,7 +368,7 @@ class CaptureProcess:
             # Process command queue
             try:
                 cmd = self._cmd_queue.get(timeout=0.02)
-                self._last_heartbeat_time = self._monotonic()
+                self._heartbeat_silence_s = 0.0
                 self._dispatch_command(cmd)
             except queue.Empty:
                 pass
