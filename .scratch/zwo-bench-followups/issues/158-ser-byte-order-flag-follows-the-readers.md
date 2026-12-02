@@ -1,6 +1,6 @@
 # 158: SER files say "little-endian" the way SER readers expect
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -22,9 +22,9 @@ On the bench, every 16-bit Segment opened in SER Player as coloured noise. The p
 
 ## Acceptance criteria
 
-- [ ] (no test: an in-place rewrite of an existing test, which CI runs) Rewrite the existing header round-trip test in `tests/test_ser_format.py` (test_header_fields_round_trip) in place, under the same name, so that its literal assertion on the little-endian field expects 0, not 1. Add a one-line comment pointing at the module's BYTE ORDER FLAG section.
-- [ ] Test `test_sixteen_bit_segment_reads_back_little_endian_with_flag_zero` in `tests/test_ser_format.py`: write a 16-bit SER file with this module's writer functions (as the frames-and-trailer round-trip test does), with two 4 × 2 frames whose values include 0x0102 and 0xABCD. The little-endian field (int32 at byte offset 18) reads 0; the payload decoded as `<u2` equals the frames exactly; the same bytes decoded as `>u2` do **not** equal them (so the test proves the byte order, not just the flag).
-- [ ] (no test: CI's full suite) No test is deleted, and every existing SER, recording and Capture Process test passes.
+- [x] (no test: an in-place rewrite of an existing test, which CI runs) Rewrite the existing header round-trip test in `tests/test_ser_format.py` (test_header_fields_round_trip) in place, under the same name, so that its literal assertion on the little-endian field expects 0, not 1. Add a one-line comment pointing at the module's BYTE ORDER FLAG section.
+- [x] Test `test_sixteen_bit_segment_reads_back_little_endian_with_flag_zero` in `tests/test_ser_format.py`: write a 16-bit SER file with this module's writer functions (as the frames-and-trailer round-trip test does), with two 4 × 2 frames whose values include 0x0102 and 0xABCD. The little-endian field (int32 at byte offset 18) reads 0; the payload decoded as `<u2` equals the frames exactly; the same bytes decoded as `>u2` do **not** equal them (so the test proves the byte order, not just the flag).
+- [x] (no test: CI's full suite) No test is deleted, and every existing SER, recording and Capture Process test passes.
 
 **What tests may fake:** nothing. Real bytes are written to `tmp_path`.
 
@@ -42,4 +42,6 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-02: Set `SER_LITTLE_ENDIAN_FLAG = 0` and documented `BYTE ORDER FLAG` in `src/rbl/hardware/ser_format.py`. Updated `test_header_fields_round_trip` and added `test_sixteen_bit_segment_reads_back_little_endian_with_flag_zero` in `tests/test_ser_format.py` (note: `LittleEndian` is at header byte offset 22, after 14-byte FileID, 4-byte LuID, and 4-byte ColorID; `_decode_ser_header` reads that field). Also updated `test_recording_writes_ser_frame_log_and_settings_record` in `tests/test_capture_process.py` to expect `little == 0`. Local gate (`ruff`, `check_tests_first.py`, `type_gate.py`, and 35 tests across `test_ser_format.py`, `test_capture_imports.py`, `test_capture_process.py`) passed. Bench verification with SER Player on a new 16-bit Segment remains in ticket 166.
 

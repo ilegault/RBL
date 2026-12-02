@@ -87,7 +87,8 @@ def test_header_fields_round_trip() -> None:
     assert fields["lu_id"] == 0
     assert fields["color_id"] == 9
     assert fields["little_endian"] == SER_LITTLE_ENDIAN_FLAG
-    assert fields["little_endian"] == 1
+    # See ser_format.py BYTE ORDER FLAG: readers expect 0 for little-endian.
+    assert fields["little_endian"] == 0
     assert fields["image_width"] == 1920
     assert fields["image_height"] == 1080
     assert fields["pixel_depth"] == 16
@@ -224,6 +225,52 @@ def test_frames_and_trailer_round_trip(tmp_path: Path) -> None:
         assert len(trailer_buf) == num_frames * 8
         read_timestamps = list(struct.unpack(f"<{num_frames}q", trailer_buf))
         assert read_timestamps == timestamps
+
+
+def test_sixteen_bit_segment_reads_back_little_endian_with_flag_zero(tmp_path: Path) -> None:
+    """16-bit SER file has LittleEndian=0 and <u2 pixel bytes that differ from >u2."""
+    width, height = 4, 2
+    frames = [
+        np.array(
+            [[0x0102, 0x0304, 0x0506, 0x0708], [0x1112, 0x1314, 0x1516, 0x1718]],
+            dtype=np.uint16,
+        ),
+        np.array(
+            [[0xABCD, 0x1234, 0x5678, 0x9ABC], [0xDEF0, 0x0001, 0x8000, 0xFFFF]],
+            dtype=np.uint16,
+        ),
+    ]
+    frames_bytes = b"".join(f.astype("<u2").tobytes() for f in frames)
+    timestamps = [638000000000000000, 638000000020000000]
+    header = pack_header(
+        color_id=color_id_for_bayer("RG"),
+        width=width,
+        height=height,
+        pixel_depth=16,
+        frame_count=len(frames),
+        observer="RBL",
+        instrument="ASI585MC",
+        telescope="",
+        date_local=timestamps[0],
+        date_utc=timestamps[0],
+    )
+    trailer = pack_trailer(timestamps)
+
+    file_path = tmp_path / "segment_16bit.ser"
+    file_path.write_bytes(header + frames_bytes + trailer)
+
+    raw_file = file_path.read_bytes()
+    hdr = _decode_ser_header(raw_file)
+    assert hdr["little_endian"] == 0
+
+    frame_bytes_len = width * height * 2
+    for k, expected in enumerate(frames):
+        offset = SER_HEADER_BYTES + k * frame_bytes_len
+        frame_buf = raw_file[offset : offset + frame_bytes_len]
+        le_arr = np.frombuffer(frame_buf, dtype="<u2").reshape((height, width))
+        be_arr = np.frombuffer(frame_buf, dtype=">u2").reshape((height, width))
+        np.testing.assert_array_equal(le_arr, expected)
+        assert not np.array_equal(be_arr, expected)
 
 
 def test_color_id_and_ticks() -> None:

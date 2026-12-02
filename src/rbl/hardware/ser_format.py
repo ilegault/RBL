@@ -21,7 +21,7 @@ SER V3 STRUCTURE
    - FileID (14 bytes): ASCII b"LUCAM-RECORDER"
    - LuID (int32): 0 (reserved / unused)
    - ColorID (int32): Bayer/colour pattern identifier (e.g. 8 for RGGB)
-   - LittleEndian (int32): 1 for little-endian pixel data
+   - LittleEndian (int32): 0, meaning little-endian pixel data (see BYTE ORDER FLAG)
    - ImageWidth (int32): frame width in pixels
    - ImageHeight (int32): frame height in pixels
    - PixelDepthPerPlane (int32): 8 or 16 bits per pixel
@@ -40,15 +40,23 @@ SER V3 STRUCTURE
 3. Trailer:
    FrameCount little-endian int64 UTC timestamps, one per frame, in 100 ns ticks
    since 0001-01-01 00:00:00.
+
+BYTE ORDER FLAG
+---------------
+The SER v3 document defines 1 as little-endian, but SER Player, Siril,
+FireCapture and Lynkeos read 0 as little-endian, for compatibility with the
+first SER writers; with 1, RBL's 16-bit segments opened byte-swapped as
+coloured noise on the 2026-11-20 bench run (ticket 79). RBL writes
+little-endian (<u2) pixels and 0. Do not change it back to match the document.
 """
 import struct
 from collections.abc import Sequence
 from datetime import datetime
 
-# Constants defined by SER v3 specification
+# Constants defined by SER v3 specification (LittleEndian=0 follows readers; see BYTE ORDER FLAG)
 SER_HEADER_BYTES: int = 178
 SER_FILE_ID: bytes = b"LUCAM-RECORDER"
-SER_LITTLE_ENDIAN_FLAG: int = 1
+SER_LITTLE_ENDIAN_FLAG: int = 0
 SER_FRAME_COUNT_OFFSET: int = 38
 
 # SER Bayer color IDs

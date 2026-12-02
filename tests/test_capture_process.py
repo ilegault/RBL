@@ -325,7 +325,8 @@ def test_recording_writes_ser_frame_log_and_settings_record(child, tmp_path) -> 
     assert sorted(p.name for p in zwo.glob("segment_*.ser")) == ["segment_000.ser"]
     head, frames, stamps = read_ser(zwo / "segment_000.ser")
     assert head["count"] == len(frames) > 10
-    assert head["color"] == 8 and head["little"] == 1
+    # See ser_format.py BYTE ORDER FLAG: readers expect 0 for little-endian.
+    assert head["color"] == 8 and head["little"] == 0
     _check_frames(frames)
     assert stamps == sorted(stamps)
 
