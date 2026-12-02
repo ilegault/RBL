@@ -1,6 +1,6 @@
 # 161: The Camera tab says how to make an ROI
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
