@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 import signal
 import time
@@ -482,3 +483,93 @@ def test_capture_errors_and_disconnect(qapp, capture_client):
     rec.disconnect_zwo()
     assert _message(rec) == ("", "neutral")
     assert rec.state()["zwo_opening"] is False
+
+
+def test_take_darks_announces_progress_then_the_saved_path(
+    tmp_path, monkeypatch, qapp, capture_client, caplog
+):
+    logs_dir = tmp_path / "logs"
+    darks_dir = tmp_path / "zwo_darks"
+    monkeypatch.setattr("rbl.services.session_recorder._logs_dir", lambda: str(logs_dir))
+    monkeypatch.setattr(paths, "ZWO_DARKS_DIR", darks_dir)
+
+    capture_client.start("fake")
+    rec, _ = _zwo_recorder(qapp, capture_client)
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+
+    with caplog.at_level(logging.INFO, logger="rbl.services.session_recorder"):
+        cmd_id = rec.take_darks(2)
+        assert cmd_id >= 0
+        assert rec.state()["camera_message"] == "Taking 2 Dark Frames…"
+        assert rec.state()["camera_message_level"] == "neutral"
+
+        prefix = "Dark Frame saved: "
+        assert wait_until(lambda: rec.state()["camera_message"].startswith(prefix), 10.0)
+        text, level = _message(rec)
+        assert level == "ok"
+        saved_path = Path(text[len(prefix):])
+        assert saved_path.suffix == ".fits"
+        assert saved_path.is_file()
+        assert saved_path.is_relative_to(darks_dir)
+
+    assert any(r.levelname == "INFO" and r.message == text for r in caplog.records)
+
+
+def test_dark_frames_that_cannot_be_written_say_why(
+    tmp_path, monkeypatch, qapp, capture_client, caplog
+):
+    logs_dir = tmp_path / "logs"
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    darks_dir = blocker / "darks"
+    monkeypatch.setattr("rbl.services.session_recorder._logs_dir", lambda: str(logs_dir))
+    monkeypatch.setattr(paths, "ZWO_DARKS_DIR", darks_dir)
+
+    capture_client.start("fake")
+    rec, _ = _zwo_recorder(qapp, capture_client)
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+
+    with caplog.at_level(logging.WARNING, logger="rbl.services.session_recorder"):
+        cmd_id = rec.take_darks(1)
+        assert cmd_id >= 0
+
+        prefix = "Dark Frames not saved: "
+        assert wait_until(lambda: rec.state()["camera_message"].startswith(prefix), 10.0)
+        text, level = _message(rec)
+        assert level == "warn"
+        assert len(text) > len(prefix)
+
+    assert any(r.levelname == "WARNING" and r.message == text for r in caplog.records)
+
+
+def test_take_photo_announces_the_saved_file_names(
+    tmp_path, monkeypatch, qapp, capture_client, caplog
+):
+    logs_dir = tmp_path / "logs"
+    monkeypatch.setattr("rbl.services.session_recorder._logs_dir", lambda: str(logs_dir))
+    monkeypatch.setattr(paths, "ZWO_DARKS_DIR", tmp_path / "zwo_darks")
+
+    capture_client.start("fake")
+    rec, _ = _zwo_recorder(qapp, capture_client)
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+
+    with caplog.at_level(logging.INFO, logger="rbl.services.session_recorder"):
+        rec.take_photo(1)
+
+        prefix = "Photo saved: "
+        assert wait_until(lambda: rec.state()["camera_message"].startswith(prefix), 10.0)
+        text, level = _message(rec)
+        assert level == "ok"
+        file_name = text[len(prefix):].strip()
+        expected_path = logs_dir / "photos" / file_name
+        assert expected_path.is_file()
+
+    assert any(
+        r.levelname == "INFO"
+        and r.message.startswith(prefix)
+        and str(expected_path) in r.message
+        for r in caplog.records
+    )
