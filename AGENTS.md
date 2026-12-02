@@ -480,51 +480,35 @@ someone else's bug fix smuggled into it cannot be reviewed.
 <!-- ACTIVE-PLAN:START -->
 ## Active implementation plan
 
-_Written by the planning model on 2026-11-24 00:16. Implement this. If something in it is wrong, say so before changing course._
+_Written by the planning model on 2026-12-02 22:16. Implement this. If something in it is wrong, say so before changing course._
 
-# CI hello fix (152), the rest of slit-homing-hm, then the ZWO bench follow-ups
+# Capture Process heartbeat silence (181) first, then the rest of the ZWO bench follow-ups
 
 This is a pointer, not the work.
 
-## 0. capture-hello-on-ci 152 (first)
+## 0. capture-hello-on-ci 181 (first)
 
-- **Ticket:** `.scratch/capture-hello-on-ci/issues/152-tests-give-the-capture-process-30-s-to-say-hello.md` (amended 2026-11-24: step 3 rewrites test_timeout_defaults_come_from_config in place)
-- **Why first:** the 10 s Capture Process hello flake fails CI on unrelated PRs (179's, 2026-11-23).
-- **Resume** the existing branch `ticket/capture-hello-on-ci-152-tests-give-the-capture-process-30-s-to-say-hello` (steps 1-2 and the new test are done); see the ticket's Comments.
-
-## 1. slit-homing-hm
-
-- **Spec:** `.scratch/slit-homing-hm/spec.md`
-- **Binding ADRs:** `docs/adr/0010-slits-homed-with-hm-as-nec-specifies.md` (supersedes 0009), `docs/adr/0001-tests-first-and-no-muted-failures.md`
-- **Glossary:** `CONTEXT.md` — Slit motion terms rewritten for HM homing (pre-home move, homing speed, home pass, stop position, release edge, approach speed)
-- **Tickets:** `.scratch/slit-homing-hm/issues/175`–`180`
+- **Ticket:** `.scratch/capture-hello-on-ci/issues/181-only-listening-time-counts-as-heartbeat-silence.md`
+- **Binding ADRs:** `docs/adr/0008-zwo-camera-owned-by-a-capture-process.md` (decision 5), `docs/adr/0001-tests-first-and-no-muted-failures.md`
+- **Glossary:** `CONTEXT.md` — **Heartbeat**, **Heartbeat silence** (new, under Camera)
 - **Tracker conventions:** `docs/agents/issue-tracker.md`
-
-**Next:** 179 (its PR is open; its 2026-11-23 CI failure was the hello flake, not its change). 175–178 are done. 180 is the developer's bench ticket after 179.
-
-Dependency graph:
-- 175 driver `home` / `define_encoder_zero`, constants, `SimGalil.home` → 176
-- 176 HM homing routine, workers, one Home button (blocked by 175; carries a 31-test `Deletes tests:` line) → 177, 178
-- 177 Auto-Home All texts and failure dialog listing every failed axis (blocked by 176) → 179
-- 178 edge-return records stop and edge; new CSV columns (blocked by 176) → 179
-- 179 labelled stop/edge summary lines; Approach speed box moves to the edge-return box (blocked by 177, 178)
-- 180 bench — ready-for-developer, Runner: developer, not for agents (blocked by 175–179). Bench ticket 142 is retired.
+- **Why first:** PR 245's first CI run failed because a paused Capture Process counted the pause as heartbeat silence and ended itself, with heartbeats already waiting. Like the hello flake that 152 fixed, it can fail CI on unrelated PRs.
 
 Requirements an implementer would quietly treat as preferences:
-- Every switch and stop-code read in a home move happens after `wait_at_rest`.
-- Homing never reads the Approach speed box; it sets only 900 (HM) and 1800 (pre-home move, restore).
-- `back_out_of_home` and `HOME_START_BACKOFF_*` stay: the switch map must work exactly as today.
-- `approach`, `creep_to_release(self)` and the routine's `approach_speed` argument survive 176 for the edge-return test and are removed in 178, not before.
-- Exact messages and UI strings are given in the tickets; use them verbatim.
+- `counted_silence_s` is a pure module-level function in `src/rbl/capture/process.py`, outside the class and the loop, so the counting rule is tested without a process or a clock.
+- The 10 s heartbeat limit and the 1 s heartbeat interval do not change. No test-only override raises the heartbeat limit.
+- The new tests drive a real `CaptureProcess` on a thread with an injected clock; they never set its private fields.
 
-Deliberately not done: encoders and `TP`/`YS`/`QS`/`OE`; changing the 4-count limit, `CN`, `MM_ZERO_OFFSET` or `STEPS_PER_MM`; the switch map; continuing Auto-Home All past a failed axis; fixing the duplicate test definitions in `tests/test_switch_map_tab.py`.
-
-## 2. zwo-bench-followups (after homing)
+## 1. zwo-bench-followups
 
 - **Spec:** `.scratch/zwo-bench-followups/spec.md` (binding: ADR 0008, ADR 0001)
 - **Tickets:** `.scratch/zwo-bench-followups/issues/158`–`166`
-- **Next there:** 162 (heads 162 → 163 → 164 → 165); 158, 159, 160, 161 have no blockers. 166 is the developer's bench check.
+- **Next there:** 162 (heads 162 → 163 → 164 → 165); 161 has no blockers. 158, 159 and 160 are done.
+- Dependency graph: 162 → 163 → 164 (also blocked by 159, done) → 165 (also blocked by 160, done); 161 independent; 166 bench — ready-for-developer, Runner: developer, not for agents (blocked by 158–165).
+- 181 also edits `capture_config.py`, `EXPECTED` in `tests/test_capture_config.py` and `process.py`, as 162, 163 and 164 do, in different places. Whichever lands second merges `origin/master` first.
 - Requirements: SER `LittleEndian` stays 0; slider mappings and auto-adjust maths are pure functions; the Capture Process only suggests and the application applies through `set_zwo_settings` / `set_zwo_preview`; the `--fake-no-frames` and `--fake-red-scale` seams are required; white balance is Preview only.
 
-Still open elsewhere: 174 (cup-status-fix bench, developer) and 152 (capture-hello-on-ci, ready-for-agent).
+Deliberately not done: changing either heartbeat number; ticket 153 (hello before OpenCV), a design question for the developer; ADR 0008's text.
+
+Still open elsewhere: 180 (slit-homing-hm bench, developer; 175–179 are done), 174 (cup-status-fix bench, developer), 153 (capture-hello-on-ci, ready-for-developer).
 <!-- ACTIVE-PLAN:END -->
