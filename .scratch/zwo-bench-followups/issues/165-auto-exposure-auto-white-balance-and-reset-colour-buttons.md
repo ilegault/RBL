@@ -1,6 +1,6 @@
 # 165: Auto exposure, Auto white balance and Reset colour buttons
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
