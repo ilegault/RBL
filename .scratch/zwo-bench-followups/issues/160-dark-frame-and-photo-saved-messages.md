@@ -1,6 +1,6 @@
 # 160: Take Darks and Take Photo say what they saved, on screen and in rbl.log
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
