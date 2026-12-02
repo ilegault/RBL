@@ -1,6 +1,6 @@
 # 162: Exposure and gain sliders that apply on release
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
