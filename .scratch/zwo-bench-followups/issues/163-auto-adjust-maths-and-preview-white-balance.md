@@ -1,6 +1,6 @@
 # 163: The auto-exposure and white-balance maths, and the Preview's white balance
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -25,11 +25,11 @@ Pure functions only. Nothing on screen changes yet: ticket 164 calls them from t
 
 ## Acceptance criteria
 
-- [ ] Test `test_exposure_suggestion_scales_signal_to_the_target` in `tests/test_auto_adjust.py` (new file): a 100 × 100 `uint16` array whose first 100 pixels are 1000 and the rest `1000 + S`, with `S = round((0.5 * 65535 - 1000) / 4)`. `suggest_exposure_us(raw, 16, 10_000, 32, 2_000_000_000)` is within 0.1 % of 40_000, and the input array is unchanged.
-- [ ] Test `test_saturated_or_black_scenes_step_and_clamp` in `tests/test_auto_adjust.py`: 1 % of pixels at 65535 → 2_500 from 10_000; every pixel equal → 160_000 from 10_000 (maximum ratio); the same with `max_us=50_000` → 50_000; saturated at `exposure_us=100, min_us=32` → 32; and an 8-bit array with 1 % of pixels at 255 → a quarter.
-- [ ] Test `test_grey_world_gains_read_each_bayer_pattern` in `tests/test_auto_adjust.py`, parametrised over `"RG"`, `"BG"`, `"GR"`, `"GB"`: a 200 × 200 mosaic with red sites 1100, green 2100, blue 4100, then 1 % of each site's pixels set to 100. It returns `(2.0, 0.5)` to within 1e-9. Swapping the red and blue values gives `(0.5, 2.0)`.
-- [ ] Test `test_grey_world_gains_clamp_and_guard` in `tests/test_auto_adjust.py`: red sites at the black level give `wb_r == 1.0`; red at 1/10 of green gives `wb_r == PREVIEW_WB_MAX`; an unknown pattern raises `ValueError`.
-- [ ] Test `test_stretch_preview_white_balances_its_copy_only` in `tests/test_preview_stretch.py`: an RGB `uint16` image with all three channels equal to 1000. `stretch_preview(img, 16, "linear", 1.0, wb_r=2.0, wb_b=0.5)` gives a red channel twice the green (±1 count) and a blue channel half (±1). The input equals its saved copy. With default arguments the output equals the output before this change (green-channel comparison). A 2-D image gives the same output with or without the WB arguments.
+- [x] Test `test_exposure_suggestion_scales_signal_to_the_target` in `tests/test_auto_adjust.py` (new file): a 100 × 100 `uint16` array whose first 100 pixels are 1000 and the rest `1000 + S`, with `S = round((0.5 * 65535 - 1000) / 4)`. `suggest_exposure_us(raw, 16, 10_000, 32, 2_000_000_000)` is within 0.1 % of 40_000, and the input array is unchanged.
+- [x] Test `test_saturated_or_black_scenes_step_and_clamp` in `tests/test_auto_adjust.py`: 1 % of pixels at 65535 → 2_500 from 10_000; every pixel equal → 160_000 from 10_000 (maximum ratio); the same with `max_us=50_000` → 50_000; saturated at `exposure_us=100, min_us=32` → 32; and an 8-bit array with 1 % of pixels at 255 → a quarter.
+- [x] Test `test_grey_world_gains_read_each_bayer_pattern` in `tests/test_auto_adjust.py`, parametrised over `"RG"`, `"BG"`, `"GR"`, `"GB"`: a 200 × 200 mosaic with red sites 1100, green 2100, blue 4100, then 1 % of each site's pixels set to 100. It returns `(2.0, 0.5)` to within 1e-9. Swapping the red and blue values gives `(0.5, 2.0)`.
+- [x] Test `test_grey_world_gains_clamp_and_guard` in `tests/test_auto_adjust.py`: red sites at the black level give `wb_r == 1.0`; red at 1/10 of green gives `wb_r == PREVIEW_WB_MAX`; an unknown pattern raises `ValueError`.
+- [x] Test `test_stretch_preview_white_balances_its_copy_only` in `tests/test_preview_stretch.py`: an RGB `uint16` image with all three channels equal to 1000. `stretch_preview(img, 16, "linear", 1.0, wb_r=2.0, wb_b=0.5)` gives a red channel twice the green (±1 count) and a blue channel half (±1). The input equals its saved copy. With default arguments the output equals the output before this change (green-channel comparison). A 2-D image gives the same output with or without the WB arguments.
 
 **What tests may fake:** nothing. Synthetic NumPy arrays only.
 
@@ -47,4 +47,7 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_a
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-02: Added auto-exposure and Preview white-balance constants to `src/rbl/config/capture_config.py`, implemented `suggest_exposure_us` and `grey_world_gains` in `src/rbl/hardware/auto_adjust.py`, and added `wb_r`/`wb_b` support to `stretch_preview` in `src/rbl/hardware/preview_stretch.py`. Covered by `tests/test_auto_adjust.py` (4 named test functions, 7 parametrized cases), `tests/test_preview_stretch.py::test_stretch_preview_white_balances_its_copy_only`, and `tests/test_capture_config.py::test_numbers_only` (29 passed in touched files; `ruff check .`, `check_tests_first.py`, and `type_gate.py` passed).
+
 

@@ -132,3 +132,27 @@ def test_preview_height_for_width(width, frame_size, max_ratio, expected):
 
     assert preview_height_for_width(width, frame_size, max_ratio) == expected
 
+
+def test_stretch_preview_white_balances_its_copy_only():
+    img = np.full((8, 8, 3), 1000, dtype=np.uint16)
+    before = img.copy()
+
+    out_wb = stretch_preview(img, 16, "linear", 1.0, wb_r=2.0, wb_b=0.5)
+    assert np.array_equal(img, before)
+
+    r_val = int(out_wb[0, 0, 0])
+    g_val = int(out_wb[0, 0, 1])
+    b_val = int(out_wb[0, 0, 2])
+    assert abs(r_val - 2 * g_val) <= 1
+    assert abs(b_val - g_val / 2) <= 1
+
+    out_default = stretch_preview(img, 16, "linear", 1.0)
+    assert np.array_equal(out_default[..., 1], out_wb[..., 1])
+
+    img_2d = np.full((8, 8), 1000, dtype=np.uint16)
+    assert np.array_equal(
+        stretch_preview(img_2d, 16, "linear", 1.0, wb_r=2.0, wb_b=0.5),
+        stretch_preview(img_2d, 16, "linear", 1.0),
+    )
+
+
