@@ -1,6 +1,6 @@
 # 164: The Capture Process answers "auto exposure" and "auto white balance" (protocol 2)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
