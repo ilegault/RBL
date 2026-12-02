@@ -1,6 +1,6 @@
 # 165: Auto exposure, Auto white balance and Reset colour buttons
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -29,12 +29,12 @@
 
 ## Acceptance criteria
 
-- [ ] (no test: an in-place rewrite of an existing test, which CI runs) Rewrite the defaults test in `tests/test_zwo_settings_store.py` (test_defaults) in place, under the same name, to also assert `wb_r == wb_b == PREVIEW_WB_DEFAULT`. Its other assertions stay.
-- [ ] Test `test_white_balance_persists_and_bad_values_fall_back` in `tests/test_zwo_settings_store.py`: `wb_r=2.0, wb_b=0.5` survive `save_settings` and `load_settings` in `tmp_path`; `wb_r` of 0.1, 5.0, `"x"` and `True` each give exactly one warning and the default.
-- [ ] Test `test_auto_exposure_applies_the_suggestion_as_a_recorded_setting` in `tests/test_session_recorder_zwo.py` (fake child): open, `rec.auto_zwo_exposure()`. `wait_until` the confirmed `state()["zwo_settings"]["exposure_us"] == 5000` (the fake frame's suggestion, see ticket 164) and `camera_message == "Auto exposure: 5 ms"`. During a running ZWO video, the same call ends the segment and starts the next, as a typed exposure change does (`zwo/segment_001.ser` exists after stop, and its settings record has `exposure_us` 5000).
-- [ ] Test `test_auto_white_balance_tints_the_preview_and_persists` in `tests/test_session_recorder_zwo.py`: a client started with `extra_args=["--fake-red-scale", "0.5"]`, opened, `rec.auto_zwo_white_balance()`. `wait_until` `state()["zwo_settings"]["wb_r"]` is within 0.05 of 2.0. The message starts `Auto white balance: R ×2.0`. A new `SessionRecorder` built on the same settings store reads the same `wb_r`. After `reset_zwo_white_balance()`, both are 1.0. The recorded segment's frames are unchanged (equal to the fake frames) whatever the WB.
-- [ ] Test `test_auto_buttons_follow_open_and_call_the_recorder` in `tests/test_zwo_controls.py`: all three buttons are disabled before open and enabled after. `QTest.mouseClick` on Auto exposure changes the confirmed exposure to 5000; on Reset colour, `wb_r` and `wb_b` are back to 1.0. Clicking Auto exposure before open is impossible (the button is disabled) and sends nothing.
-- [ ] Test `test_auto_requests_on_a_closed_camera_say_so` in `tests/test_session_recorder_zwo.py`: with the camera not open, `rec.auto_zwo_exposure()` and `rec.auto_zwo_white_balance()` return -1, and `camera_message` names the need to open the camera, at level `"warn"`.
+- [x] (no test: an in-place rewrite of an existing test, which CI runs) Rewrite the defaults test in `tests/test_zwo_settings_store.py` (test_defaults) in place, under the same name, to also assert `wb_r == wb_b == PREVIEW_WB_DEFAULT`. Its other assertions stay.
+- [x] Test `test_white_balance_persists_and_bad_values_fall_back` in `tests/test_zwo_settings_store.py`: `wb_r=2.0, wb_b=0.5` survive `save_settings` and `load_settings` in `tmp_path`; `wb_r` of 0.1, 5.0, `"x"` and `True` each give exactly one warning and the default.
+- [x] Test `test_auto_exposure_applies_the_suggestion_as_a_recorded_setting` in `tests/test_session_recorder_zwo.py` (fake child): open, `rec.auto_zwo_exposure()`. `wait_until` the confirmed `state()["zwo_settings"]["exposure_us"] == 5000` (the fake frame's suggestion, see ticket 164) and `camera_message == "Auto exposure: 5 ms"`. During a running ZWO video, the same call ends the segment and starts the next, as a typed exposure change does (`zwo/segment_001.ser` exists after stop, and its settings record has `exposure_us` 5000).
+- [x] Test `test_auto_white_balance_tints_the_preview_and_persists` in `tests/test_session_recorder_zwo.py`: a client started with `extra_args=["--fake-red-scale", "0.5"]`, opened, `rec.auto_zwo_white_balance()`. `wait_until` `state()["zwo_settings"]["wb_r"]` is within 0.05 of 2.0. The message starts `Auto white balance: R ×2.0`. A new `SessionRecorder` built on the same settings store reads the same `wb_r`. After `reset_zwo_white_balance()`, both are 1.0. The recorded segment's frames are unchanged (equal to the fake frames) whatever the WB.
+- [x] Test `test_auto_buttons_follow_open_and_call_the_recorder` in `tests/test_zwo_controls.py`: all three buttons are disabled before open and enabled after. `QTest.mouseClick` on Auto exposure changes the confirmed exposure to 5000; on Reset colour, `wb_r` and `wb_b` are back to 1.0. Clicking Auto exposure before open is impossible (the button is disabled) and sends nothing.
+- [x] Test `test_auto_requests_on_a_closed_camera_say_so` in `tests/test_session_recorder_zwo.py`: with the camera not open, `rec.auto_zwo_exposure()` and `rec.auto_zwo_white_balance()` return -1, and `camera_message` names the need to open the camera, at level `"warn"`.
 
 **What tests may fake:** the camera (the fake child and its `--fake-red-scale` seam). The settings store is real, on a temp path (as the existing store tests do). The recorder, the widgets and the clicks are real.
 
@@ -52,4 +52,6 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_z
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-02: Added `wb_r` and `wb_b` (with `_check_wb`) to `ZwoSettings` in `src/rbl/config/zwo_settings_store.py`, added `auto_zwo_exposure`, `auto_zwo_white_balance`, `reset_zwo_white_balance` and `wb_r`/`wb_b` preview persistence to `SessionRecorder` in `src/rbl/services/session_recorder.py`, and added the one-shot Auto exposure, Auto white balance, and Reset colour buttons to row 3 of `ZwoControls` in `src/rbl/gui/widgets/zwo_controls.py`. Covered by `tests/test_zwo_settings_store.py` (`test_defaults`, `test_white_balance_persists_and_bad_values_fall_back`), `tests/test_session_recorder_zwo.py` (`test_auto_exposure_applies_the_suggestion_as_a_recorded_setting`, `test_auto_white_balance_tints_the_preview_and_persists`, `test_auto_requests_on_a_closed_camera_say_so`), and `tests/test_zwo_controls.py` (`test_auto_buttons_follow_open_and_call_the_recorder`), plus the 11-file selection (184 passed). Real-camera verification remains in bench ticket 166.
 

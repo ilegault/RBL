@@ -9,14 +9,16 @@ import json
 import logging
 import os
 import signal
+import struct
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
 from rbl.capture.camera import FAKE_MODEL, FAKE_SERIAL
-from rbl.config import paths
+from rbl.config import paths, zwo_settings_store
 from rbl.hardware.camera_source import CameraSource
 from rbl.services.capture_client import CaptureClient
 from rbl.services.session_recorder import SessionRecorder
@@ -573,3 +575,162 @@ def test_take_photo_announces_the_saved_file_names(
         and str(expected_path) in r.message
         for r in caplog.records
     )
+
+
+def _read_ser_frames(path: Path) -> list[np.ndarray]:
+    data = path.read_bytes()
+    (_id, _lu, _color, _little, width, height, depth, count) = struct.unpack_from("<14s7i", data, 0)
+    assert depth == 16
+    size = width * height * 2
+    return [
+        np.frombuffer(data, dtype="<u2", count=width * height, offset=178 + i * size)
+        .reshape(height, width)
+        for i in range(count)
+    ]
+
+
+def _fake_frame_red_scaled(k: int, width: int, height: int, red_scale: float) -> np.ndarray:
+    x = np.arange(width, dtype=np.int64)
+    y = np.arange(height, dtype=np.int64).reshape(-1, 1)
+    frame = (((k * 7 + x + 3 * y) % 4096) << 4).astype(np.uint16)
+    max_val = np.iinfo(frame.dtype).max
+    frame[0::2, 0::2] = np.clip(
+        frame[0::2, 0::2].astype(np.float64) * red_scale, 0, max_val
+    ).astype(frame.dtype)
+    return frame
+
+
+def _k_of_red_scaled(frame: np.ndarray) -> int:
+    # Pixel (0, 1) is a green site, unaffected by red_scale.
+    pixel = int(frame[0, 1]) >> 4
+    for k in range(4096):
+        if (k * 7 + 1) % 4096 == pixel:
+            return k
+    raise AssertionError("no matching k")
+
+
+def test_auto_exposure_applies_the_suggestion_as_a_recorded_setting(
+    tmp_path, monkeypatch, qapp, capture_client
+):
+    logs_dir = tmp_path / "logs"
+    monkeypatch.setattr("rbl.services.session_recorder._logs_dir", lambda: str(logs_dir))
+    monkeypatch.setattr(paths, "ZWO_DARKS_DIR", tmp_path / "zwo_darks")
+
+    capture_client.start("fake")
+    rec, _ = _zwo_recorder(qapp, capture_client)
+    previews: list[object] = []
+    rec.zwo_preview.connect(lambda *args: previews.append(args))
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(previews), 10.0)
+
+    cmd_id = rec.auto_zwo_exposure()
+    assert cmd_id >= 0
+    assert wait_until(lambda: rec.state()["zwo_settings"].get("exposure_us") == 5000, 10.0)
+    assert rec.state()["camera_message"] == "Auto exposure: 5 ms"
+
+    # During a running ZWO video, auto_zwo_exposure ends segment 0 and starts segment 1.
+    rec.set_zwo_settings(exposure_us=20000)
+    assert wait_until(lambda: rec.state()["zwo_settings"].get("exposure_us") == 20000)
+
+    assert rec.start()
+    session_folder = Path(rec.state()["folder"])
+    assert rec.start_video()
+    assert wait_until(lambda: rec.state()["zwo_recording"])
+    time.sleep(0.5)
+    qapp.processEvents()
+
+    assert rec.auto_zwo_exposure() >= 0
+    assert wait_until(lambda: rec.state()["zwo_settings"].get("exposure_us") == 5000, 10.0)
+    time.sleep(0.5)
+    qapp.processEvents()
+
+    rec.stop_video()
+    assert wait_until(lambda: not rec.state()["zwo_recording"])
+    rec.stop()
+
+    zwo_dir = session_folder / "zwo"
+    assert (zwo_dir / "segment_001.ser").is_file()
+    seg1_meta = json.loads((zwo_dir / "segment_001.json").read_text(encoding="utf-8"))
+    assert seg1_meta["settings"]["exposure_us"] == 5000
+
+
+def test_auto_white_balance_tints_the_preview_and_persists(
+    tmp_path, monkeypatch, qapp, capture_client
+):
+    logs_dir = tmp_path / "logs"
+    monkeypatch.setattr("rbl.services.session_recorder._logs_dir", lambda: str(logs_dir))
+    monkeypatch.setattr(paths, "ZWO_DARKS_DIR", tmp_path / "zwo_darks")
+
+    capture_client.start("fake", extra_args=["--fake-red-scale", "0.5"])
+    rec, _ = _zwo_recorder(qapp, capture_client)
+    previews: list[object] = []
+    rec.zwo_preview.connect(lambda *args: previews.append(args))
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(previews), 10.0)
+
+    cmd_id = rec.auto_zwo_white_balance()
+    assert cmd_id >= 0
+    assert wait_until(
+        lambda: abs(rec.state()["zwo_settings"].get("wb_r", 0.0) - 2.0) <= 0.05, 10.0
+    )
+    assert rec.state()["camera_message"].startswith("Auto white balance: R \u00d72.0")
+    saved_wb_r = rec.state()["zwo_settings"]["wb_r"]
+
+    # Recorded frames remain raw (equal to FakeCamera with red_scale=0.5) whatever the WB.
+    rec.set_zwo_settings(roi={"x": 0, "y": 0, "width": 64, "height": 32})
+    assert wait_until(lambda: rec.state()["zwo_settings"].get("roi", {}).get("width") == 64)
+    assert rec.start()
+    session_folder = Path(rec.state()["folder"])
+    assert rec.start_video()
+    assert wait_until(lambda: rec.state()["zwo_recording"])
+    time.sleep(0.5)
+    qapp.processEvents()
+    rec.stop_video()
+    assert wait_until(lambda: not rec.state()["zwo_recording"])
+    rec.stop()
+
+    frames = _read_ser_frames(session_folder / "zwo" / "segment_000.ser")
+    assert len(frames) >= 1
+    k0 = _k_of_red_scaled(frames[0])
+    for i, frame in enumerate(frames):
+        np.testing.assert_array_equal(frame, _fake_frame_red_scaled(k0 + i, 64, 32, 0.5))
+
+    # A new SessionRecorder built on the same settings store reads the same wb_r.
+    rec.disconnect_zwo()
+    client2 = CaptureClient()
+    try:
+        client2.start("fake", extra_args=["--fake-red-scale", "0.5"])
+        rec2, _ = _zwo_recorder(qapp, client2)
+        rec2.connect_zwo()
+        assert wait_until(lambda: rec2.state()["zwo_open"])
+        assert wait_until(lambda: "wb_r" in rec2.state()["zwo_settings"])
+        assert rec2.state()["zwo_settings"]["wb_r"] == pytest.approx(saved_wb_r)
+
+        rec2.reset_zwo_white_balance()
+        assert rec2.state()["zwo_settings"]["wb_r"] == 1.0
+        assert rec2.state()["zwo_settings"]["wb_b"] == 1.0
+        stored, warnings = zwo_settings_store.load_settings()
+        assert warnings == []
+        assert stored.wb_r == 1.0
+        assert stored.wb_b == 1.0
+    finally:
+        client2.shutdown()
+
+
+def test_auto_requests_on_a_closed_camera_say_so(tmp_path, monkeypatch, qapp, capture_client):
+    logs_dir = tmp_path / "logs"
+    monkeypatch.setattr("rbl.services.session_recorder._logs_dir", lambda: str(logs_dir))
+    monkeypatch.setattr(paths, "ZWO_DARKS_DIR", tmp_path / "zwo_darks")
+
+    rec, _ = _zwo_recorder(qapp, capture_client)
+    assert rec.auto_zwo_exposure() == -1
+    text, level = _message(rec)
+    assert "open" in text.lower()
+    assert level == "warn"
+
+    assert rec.auto_zwo_white_balance() == -1
+    text2, level2 = _message(rec)
+    assert "open" in text2.lower()
+    assert level2 == "warn"

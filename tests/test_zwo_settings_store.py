@@ -28,6 +28,7 @@ def test_defaults():
     assert d.keep_one_in_n == 1
     assert d.preview_mode == "auto"
     assert d.brightness == cc.PREVIEW_BRIGHTNESS_DEFAULT
+    assert d.wb_r == d.wb_b == cc.PREVIEW_WB_DEFAULT
     with pytest.raises(dataclasses.FrozenInstanceError):
         d.gain = 1  # type: ignore[misc]
 
@@ -158,6 +159,21 @@ def test_no_default_literals_in_module():
 def test_conftest_redirects_the_store():
     assert store.STORE_PATH != paths.ZWO_SETTINGS_STORE
     assert (Path.home() / ".config") not in store.STORE_PATH.parents
+
+
+def test_white_balance_persists_and_bad_values_fall_back(tmp_path):
+    path = tmp_path / "zwo.json"
+    saved = ZwoSettings(wb_r=2.0, wb_b=0.5)
+    assert save_settings(saved, path) is True
+    loaded, warnings = load_settings(path)
+    assert warnings == []
+    assert loaded.wb_r == 2.0
+    assert loaded.wb_b == 0.5
+
+    for bad in (0.1, 5.0, "x", True):
+        s, w = validate_settings({"wb_r": bad})
+        assert [x.key for x in w] == ["wb_r"]
+        assert s.wb_r == cc.PREVIEW_WB_DEFAULT
 
 
 def test_last_roi_round_trips(tmp_path):

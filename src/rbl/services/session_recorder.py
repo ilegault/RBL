@@ -76,6 +76,7 @@ from PySide6.QtWidgets import QApplication, QProgressDialog
 
 from rbl.build_info import build_info
 from rbl.config import paths, zwo_settings_store
+from rbl.config.capture_config import PREVIEW_WB_DEFAULT
 from rbl.config.recording_config import (
     CSV_INTERVAL_DEFAULT_S,
     CSV_INTERVAL_MAX_S,
@@ -209,6 +210,8 @@ class SessionRecorder(QObject):
         self._pending_start_recording_id: int = -1
         self._pending_set_ids: set[int] = set()
         self._pending_darks_ids: set[int] = set()
+        self._pending_auto_exposure_ids: set[int] = set()
+        self._pending_auto_wb_ids: set[int] = set()
 
         if self._capture is not None:
             self._capture.preview.connect(self.zwo_preview)
@@ -394,18 +397,54 @@ class SessionRecorder(QObject):
             return -1
         return self.set_zwo_settings(roi={"x": 0, "y": 0, "width": sw, "height": sh})
 
-    def set_zwo_preview(self, mode: str, brightness: float) -> None:
+    def set_zwo_preview(
+        self,
+        mode: str,
+        brightness: float,
+        wb_r: float | None = None,
+        wb_b: float | None = None,
+    ) -> None:
+        r = self._zwo_settings.wb_r if wb_r is None else float(wb_r)
+        b = self._zwo_settings.wb_b if wb_b is None else float(wb_b)
         if self._capture is not None and self._capture.is_open():
-            self._capture.set_preview(mode, brightness)
+            self._capture.set_preview(mode, brightness, r, b)
         self._zwo_settings = dataclasses.replace(
-            self._zwo_settings, preview_mode=mode, brightness=brightness
+            self._zwo_settings, preview_mode=mode, brightness=brightness, wb_r=r, wb_b=b
         )
         if self._zwo_settings_applied:
             self._zwo_settings_applied["preview_mode"] = mode
             self._zwo_settings_applied["brightness"] = brightness
+            self._zwo_settings_applied["wb_r"] = r
+            self._zwo_settings_applied["wb_b"] = b
         zwo_settings_store.save_settings(self._zwo_settings)
         self.settings_changed.emit()
         self.state_changed.emit()
+
+    def auto_zwo_exposure(self) -> int:
+        if self._capture is None or not self._capture.is_open():
+            self._announce("Auto exposure needs the ZWO camera open", "warn")
+            return -1
+        cmd_id = self._capture.auto_exposure()
+        if cmd_id >= 0:
+            self._pending_auto_exposure_ids.add(cmd_id)
+        return cmd_id
+
+    def auto_zwo_white_balance(self) -> int:
+        if self._capture is None or not self._capture.is_open():
+            self._announce("Auto white balance needs the ZWO camera open", "warn")
+            return -1
+        cmd_id = self._capture.auto_white_balance()
+        if cmd_id >= 0:
+            self._pending_auto_wb_ids.add(cmd_id)
+        return cmd_id
+
+    def reset_zwo_white_balance(self) -> None:
+        self.set_zwo_preview(
+            self._zwo_settings.preview_mode,
+            self._zwo_settings.brightness,
+            PREVIEW_WB_DEFAULT,
+            PREVIEW_WB_DEFAULT,
+        )
 
     def take_darks(self, frames: int) -> int:
         if self._camera_kind != "zwo":
@@ -1032,6 +1071,8 @@ class SessionRecorder(QObject):
         self._capture.set_preview(
             mode=self._zwo_settings.preview_mode,
             brightness=self._zwo_settings.brightness,
+            wb_r=self._zwo_settings.wb_r,
+            wb_b=self._zwo_settings.wb_b,
         )
         self.state_changed.emit()
 
@@ -1086,6 +1127,30 @@ class SessionRecorder(QObject):
                 self._announce(f"Dark Frames not saved: {msg.get('message', '')}", "warn")
                 _log.warning("Dark Frames not saved: %s", msg.get("message", ""))
             return
+        if reply_to in self._pending_auto_exposure_ids:
+            self._pending_auto_exposure_ids.remove(reply_to)
+            if mtype == "ok":
+                exposure_us = int(msg["exposure_us"])
+                self.set_zwo_settings(exposure_us=exposure_us)
+                self._announce(f"Auto exposure: {exposure_us / 1000:g} ms", "ok")
+            elif mtype == "error":
+                self._announce(f"Auto exposure failed: {msg.get('message', '')}", "warn")
+            return
+        if reply_to in self._pending_auto_wb_ids:
+            self._pending_auto_wb_ids.remove(reply_to)
+            if mtype == "ok":
+                r = float(msg["wb_r"])
+                b = float(msg["wb_b"])
+                self.set_zwo_preview(
+                    self._zwo_settings.preview_mode,
+                    self._zwo_settings.brightness,
+                    r,
+                    b,
+                )
+                self._announce(f"Auto white balance: R \u00d7{r:.2f}, B \u00d7{b:.2f}", "ok")
+            elif mtype == "error":
+                self._announce(f"Auto white balance failed: {msg.get('message', '')}", "warn")
+            return
         if reply_to == self._pending_start_recording_id:
             self._pending_start_recording_id = -1
             self._zwo_starting_video = False
@@ -1115,6 +1180,8 @@ class SessionRecorder(QObject):
                     if self._zwo_settings is not None:
                         self._zwo_settings_applied["preview_mode"] = self._zwo_settings.preview_mode
                         self._zwo_settings_applied["brightness"] = self._zwo_settings.brightness
+                        self._zwo_settings_applied["wb_r"] = self._zwo_settings.wb_r
+                        self._zwo_settings_applied["wb_b"] = self._zwo_settings.wb_b
                     s = msg["settings"]
                     roi_tuple = None
                     if "roi" in s and s["roi"] is not None:
