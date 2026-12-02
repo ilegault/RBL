@@ -42,7 +42,10 @@ swapping back is one click; Discard and Apply remember the applied ROI they happ
 at, so the Draft does not reappear until the applied ROI changes (otherwise an Apply
 would be undone by the state change that precedes its confirming reply).  Drafting is
 on only while the kind is ZWO, the camera is open and no ZWO run is recording; when
-it is off the Draft is cleared.  The full-screen window and the Overview panel never
+it is off the Draft is cleared.  A one-line hint in the Aspect row (ticket 161) tells
+the operator what to do next: draw first when there is no Draft, move/resize/Apply when
+there is one, or that the ROI is locked while video records (and stays hidden when ZWO
+is closed or USB is active).  The full-screen window and the Overview panel never
 show or edit a Draft.
 """
 import importlib.util
@@ -94,6 +97,10 @@ _CAMERA_FORMATS = [
     ("YUY2 (uncompressed)",     "YUY2"),
 ]
 
+_ROI_HINT_DRAW = "Draw a box on the Preview to start an ROI."
+_ROI_HINT_DRAFT = "Drag inside to move, drag a corner to resize, then Apply ROI."
+_ROI_HINT_LOCKED = "ROI is locked while video records."
+
 
 # ---- Fullscreen window -----------------------------------------------------
 
@@ -142,6 +149,7 @@ class CameraTab(CameraKindMixin, QWidget):
         # The applied ROI at which the Draft was last discarded or applied.
         self._draft_handled_at: "tuple[int, int, int, int] | None" = None
         self._drafting = False
+        self._roi_locked = False
         # Active grab state (ticket 94): (kind, start_rect, start_point) or None.
         self._draft_grab: "tuple[str, tuple[int, int, int, int], tuple[int, int]] | None" = None
 
@@ -379,6 +387,11 @@ class CameraTab(CameraKindMixin, QWidget):
         self.btn_discard_roi.setToolTip("Drop the drafted region (Esc).")
         self.btn_discard_roi.clicked.connect(self._discard_draft)
         row.addWidget(self.btn_discard_roi)
+
+        self.lbl_roi_hint = QLabel("")
+        self.lbl_roi_hint.setStyleSheet(
+            f"color: {theme.NEUTRAL}; font-size: {theme.FS_CAPTION}px;")
+        row.addWidget(self.lbl_roi_hint)
         row.addStretch(1)
 
         self._esc_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
@@ -460,6 +473,17 @@ class CameraTab(CameraKindMixin, QWidget):
         on = self._draft is not None and self._drafting
         self.btn_apply_roi.setEnabled(on)
         self.btn_discard_roi.setEnabled(on)
+        if self._roi_locked:
+            self.lbl_roi_hint.setText(_ROI_HINT_LOCKED)
+            self.lbl_roi_hint.setVisible(True)
+        elif self._drafting and self._draft is None:
+            self.lbl_roi_hint.setText(_ROI_HINT_DRAW)
+            self.lbl_roi_hint.setVisible(True)
+        elif self._drafting and self._draft is not None:
+            self.lbl_roi_hint.setText(_ROI_HINT_DRAFT)
+            self.lbl_roi_hint.setVisible(True)
+        else:
+            self.lbl_roi_hint.setVisible(False)
 
     def _on_rect_drawn(self, x: int, y: int, w: int, h: int) -> None:
         f = self._zwo_preview_fields
@@ -548,6 +572,8 @@ class CameraTab(CameraKindMixin, QWidget):
         """Run from _render: gate drafting, seed from the Last ROI, refresh widgets."""
         self._drafting = (zwo and bool(st.get("zwo_open", False))
                           and not st.get("zwo_recording", False))
+        self._roi_locked = (zwo and bool(st.get("zwo_open", False))
+                            and bool(st.get("zwo_recording", False)))
         applied = self._applied_roi(st)
         if self._draft_handled_at is not None and applied != self._draft_handled_at:
             self._draft_handled_at = None
