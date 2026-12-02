@@ -1,6 +1,6 @@
 # 159: Load exactly the shipped ZWO library, quietly, and record the real serial and SDK version
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
