@@ -5,14 +5,23 @@ Tests for ZwoControls widget and preview_caption (ticket 73).
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionSlider
 
 from rbl.config import paths
-from rbl.gui.widgets.zwo_controls import ZwoControls, preview_caption
+from rbl.gui.widgets.zwo_controls import (
+    ZwoControls,
+    exposure_us_to_slider,
+    preview_caption,
+    slider_to_exposure_us,
+)
 from rbl.hardware.camera_source import CameraSource
 from rbl.services.capture_client import CaptureClient
 from rbl.services.session_recorder import SessionRecorder
@@ -279,3 +288,223 @@ def test_roi_button_swaps_and_locks(recorder_and_widget, qapp):
     rec.stop_video()
     assert wait_until(lambda: not rec.state()["zwo_recording"])
     rec.stop()
+
+
+def test_exposure_slider_is_logarithmic_and_round_trips():
+    min_us, max_us = 32, 2_000_000_000
+    assert slider_to_exposure_us(0, min_us, max_us) == 32
+    assert slider_to_exposure_us(1000, min_us, max_us) == 2_000_000_000
+
+    mid_expected = round(math.sqrt(min_us * max_us))
+    mid_actual = slider_to_exposure_us(500, min_us, max_us)
+    assert abs(mid_actual - mid_expected) / mid_expected <= 0.005
+
+    for p in range(1001):
+        exp_us = slider_to_exposure_us(p, min_us, max_us)
+        pos = exposure_us_to_slider(exp_us, min_us, max_us)
+        assert abs(pos - p) <= 1
+        assert slider_to_exposure_us(pos, min_us, max_us) == exp_us
+
+    assert exposure_us_to_slider(slider_to_exposure_us(0, min_us, max_us), min_us, max_us) == 0
+    assert (
+        exposure_us_to_slider(slider_to_exposure_us(1000, min_us, max_us), min_us, max_us) == 1000
+    )
+
+    assert slider_to_exposure_us(-5, min_us, max_us) == min_us
+    assert slider_to_exposure_us(1500, min_us, max_us) == max_us
+    assert exposure_us_to_slider(1, min_us, max_us) == 0
+    assert exposure_us_to_slider(5_000_000_000, min_us, max_us) == 1000
+
+
+def _slider_handle_center(slider) -> QPoint:
+    opt = QStyleOptionSlider()
+    slider.initStyleOption(opt)
+    rect = slider.style().subControlRect(
+        QStyle.ComplexControl.CC_Slider,
+        opt,
+        QStyle.SubControl.SC_SliderHandle,
+        slider,
+    )
+    return rect.center()
+
+
+def test_dragging_the_exposure_slider_sends_one_setting_on_release(
+    recorder_and_widget, monkeypatch, qapp
+):
+    rec, widget, _ = recorder_and_widget
+    widget.resize(800, 200)
+    widget.show()
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(rec.state()["zwo_info"]))
+    assert wait_until(lambda: bool(rec.state()["zwo_settings"]))
+    qapp.processEvents()
+
+    calls = []
+    orig_set = rec.set_zwo_settings
+
+    def _wrapped(*args, **kwargs):
+        calls.append((args, kwargs))
+        return orig_set(*args, **kwargs)
+
+    monkeypatch.setattr(rec, "set_zwo_settings", _wrapped)
+
+    slider = widget.slider_exposure
+    initial_ms = widget.spin_exposure_ms.value()
+    start = _slider_handle_center(slider)
+
+    QTest.mousePress(slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    for dx in (20, 40, 60):
+        QTest.mouseMove(slider, start + QPoint(dx, 0))
+        qapp.processEvents()
+        assert len(calls) == 0
+
+    assert widget.spin_exposure_ms.value() != initial_ms
+    QTest.mouseRelease(
+        slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start + QPoint(60, 0)
+    )
+    qapp.processEvents()
+
+    exp_ctrl = rec.state()["zwo_info"]["controls"]["Exposure"]
+    min_us, max_us = exp_ctrl["min"], exp_ctrl["max"]
+    expected_us = slider_to_exposure_us(slider.value(), min_us, max_us)
+
+    assert len(calls) == 1
+    assert calls[0][1] == {"exposure_us": expected_us}
+
+    assert wait_until(lambda: rec.state()["zwo_settings"]["exposure_us"] == expected_us)
+    qapp.processEvents()
+    confirmed = rec.state()["zwo_settings"]["exposure_us"]
+    assert slider.value() == exposure_us_to_slider(confirmed, min_us, max_us)
+
+
+def test_dragging_the_gain_slider_sends_one_setting_on_release(
+    recorder_and_widget, monkeypatch, qapp
+):
+    rec, widget, _ = recorder_and_widget
+    widget.resize(800, 200)
+    widget.show()
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(rec.state()["zwo_info"]))
+    assert wait_until(lambda: bool(rec.state()["zwo_settings"]))
+    qapp.processEvents()
+
+    calls = []
+    orig_set = rec.set_zwo_settings
+
+    def _wrapped(*args, **kwargs):
+        calls.append((args, kwargs))
+        return orig_set(*args, **kwargs)
+
+    monkeypatch.setattr(rec, "set_zwo_settings", _wrapped)
+
+    slider = widget.slider_gain
+    initial_gain = widget.spin_gain.value()
+    start = _slider_handle_center(slider)
+
+    QTest.mousePress(slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    for dx in (15, 30, 45):
+        QTest.mouseMove(slider, start + QPoint(dx, 0))
+        qapp.processEvents()
+        assert len(calls) == 0
+
+    assert widget.spin_gain.value() != initial_gain
+    QTest.mouseRelease(
+        slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start + QPoint(45, 0)
+    )
+    qapp.processEvents()
+
+    expected_gain = slider.value()
+    assert len(calls) == 1
+    assert calls[0][1] == {"gain": expected_gain}
+
+    assert wait_until(lambda: rec.state()["zwo_settings"]["gain"] == expected_gain)
+    qapp.processEvents()
+    assert widget.spin_gain.value() == expected_gain
+    assert slider.value() == expected_gain
+
+
+def test_mouse_wheel_never_changes_exposure_or_gain(recorder_and_widget, monkeypatch, qapp):
+    rec, widget, _ = recorder_and_widget
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(rec.state()["zwo_settings"]))
+    qapp.processEvents()
+
+    calls = []
+    orig_set = rec.set_zwo_settings
+
+    def _wrapped(*args, **kwargs):
+        calls.append((args, kwargs))
+        return orig_set(*args, **kwargs)
+
+    monkeypatch.setattr(rec, "set_zwo_settings", _wrapped)
+
+    before = (
+        widget.slider_exposure.value(),
+        widget.slider_gain.value(),
+        widget.spin_exposure_ms.value(),
+        widget.spin_gain.value(),
+    )
+
+    for target in (
+        widget.slider_exposure,
+        widget.slider_gain,
+        widget.spin_exposure_ms,
+        widget.spin_gain,
+    ):
+        pos = QPointF(target.rect().center())
+        ev = QWheelEvent(
+            pos,
+            pos,
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(target, ev)
+        qapp.processEvents()
+
+    after = (
+        widget.slider_exposure.value(),
+        widget.slider_gain.value(),
+        widget.spin_exposure_ms.value(),
+        widget.spin_gain.value(),
+    )
+    assert after == before
+    assert len(calls) == 0
+
+
+def test_sliders_follow_open_and_confirmed_settings(recorder_and_widget, monkeypatch, qapp):
+    rec, widget, _ = recorder_and_widget
+    assert not widget.slider_exposure.isEnabled()
+    assert not widget.slider_gain.isEnabled()
+
+    calls = []
+    orig_set = rec.set_zwo_settings
+
+    def _wrapped(*args, **kwargs):
+        calls.append((args, kwargs))
+        return orig_set(*args, **kwargs)
+
+    monkeypatch.setattr(rec, "set_zwo_settings", _wrapped)
+
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(rec.state()["zwo_info"]))
+    assert wait_until(lambda: bool(rec.state()["zwo_settings"]))
+    qapp.processEvents()
+
+    assert widget.slider_exposure.isEnabled()
+    assert widget.slider_gain.isEnabled()
+
+    settings = rec.state()["zwo_settings"]
+    exp_ctrl = rec.state()["zwo_info"]["controls"]["Exposure"]
+    assert widget.slider_gain.value() == settings["gain"]
+    assert widget.slider_exposure.value() == exposure_us_to_slider(
+        settings["exposure_us"], exp_ctrl["min"], exp_ctrl["max"]
+    )
+    assert len(calls) == 0
