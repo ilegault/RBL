@@ -32,6 +32,9 @@ from rbl.config.capture_config import (
     PREVIEW_AUTO_LOW_PCT,
     PREVIEW_BRIGHTNESS_MAX,
     PREVIEW_BRIGHTNESS_MIN,
+    PREVIEW_WB_DEFAULT,
+    PREVIEW_WB_MAX,
+    PREVIEW_WB_MIN,
 )
 
 # Four-letter aliases only: OpenCV's older two-letter names are offset from the
@@ -64,13 +67,28 @@ def downscale_for_display(image: np.ndarray, max_width: int) -> np.ndarray:
     )
 
 
-def stretch_preview(image: np.ndarray, bit_depth: int, mode: str,
-                    brightness: float) -> np.ndarray:
-    """Map ``image`` to uint8 of the same shape for display. Input is untouched."""
+def stretch_preview(
+    image: np.ndarray,
+    bit_depth: int,
+    mode: str,
+    brightness: float,
+    wb_r: float = PREVIEW_WB_DEFAULT,
+    wb_b: float = PREVIEW_WB_DEFAULT,
+) -> np.ndarray:
+    """Map ``image`` to uint8 of the same shape for display. Input is untouched.
+
+    On an HxWx3 RGB image, ``wb_r`` and ``wb_b`` (clamped to
+    ``[PREVIEW_WB_MIN, PREVIEW_WB_MAX]``) scale the red and blue channels on the
+    private float copy before stretching so auto-stretch percentiles see the
+    white-balanced image. Ignored on 2-D images.
+    """
     if mode not in ("linear", "auto"):
         raise ValueError(f"unknown stretch mode {mode!r}")
     gain = min(max(float(brightness), PREVIEW_BRIGHTNESS_MIN), PREVIEW_BRIGHTNESS_MAX)
     data = np.array(image, dtype=np.float64)  # a copy, never a view of the input
+    if data.ndim == 3 and data.shape[2] == 3:
+        data[..., 0] *= min(max(float(wb_r), PREVIEW_WB_MIN), PREVIEW_WB_MAX)
+        data[..., 2] *= min(max(float(wb_b), PREVIEW_WB_MIN), PREVIEW_WB_MAX)
     if mode == "linear":
         scaled = data * (255.0 / float((1 << bit_depth) - 1))
     else:
