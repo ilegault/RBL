@@ -5,7 +5,7 @@ from pathlib import Path
 from rbl.config import capture_config
 
 EXPECTED = {
-    "CAPTURE_PROTOCOL_VERSION": 1,
+    "CAPTURE_PROTOCOL_VERSION": 2,
     "CAPTURE_DISK_STOP_BYTES": 20 * 1024**3,
     "CAPTURE_HEARTBEAT_INTERVAL_S": 1.0,
     "CAPTURE_HEARTBEAT_TIMEOUT_S": 10.0,

@@ -129,7 +129,9 @@ def test_check_hello():
     with pytest.raises(cp.ProtocolError):
         cp.check_hello({"type": "status", "protocol": CAPTURE_PROTOCOL_VERSION})
     with pytest.raises(cp.ProtocolError):
-        cp.check_hello({"type": "hello", "protocol": 2, "pid": 1, "cameras": []})
+        cp.check_hello(
+            {"type": "hello", "protocol": CAPTURE_PROTOCOL_VERSION + 1, "pid": 1, "cameras": []}
+        )
 
 
 @pytest.mark.parametrize(
@@ -158,3 +160,32 @@ def test_bytes_per_hour_and_cup_label():
         assert cp.cup_position_label(True, False, pos) == pos.value
         assert cp.cup_position_label(False, False, pos) == "UNKNOWN"
         assert cp.cup_position_label(True, True, pos) == "UNKNOWN"
+
+
+def test_protocol_two_carries_auto_commands_and_preview_balance():
+    assert CAPTURE_PROTOCOL_VERSION == 2
+    for cmd in (
+        cp.AutoExposureCmd(),
+        cp.AutoWhiteBalanceCmd(),
+        cp.PreviewCmd("auto", 1.0, wb_r=2.0, wb_b=0.5),
+    ):
+        msg = cmd.to_message(11)
+        wire = cp.encode(msg)
+        decoded = cp.decode(wire)
+        assert decoded == msg
+        assert cp.command_from_message(decoded) == dataclasses.replace(cmd, id=11)
+
+    for bad_wb in (0.1, 5.0, float("nan")):
+        with pytest.raises(cp.ProtocolError):
+            cp.encode(
+                {"type": "preview", "id": 1, "mode": "auto", "brightness": 1.0, "wb_r": bad_wb}
+            )
+        with pytest.raises(cp.ProtocolError):
+            cp.decode(
+                json.dumps(
+                    {"type": "preview", "id": 1, "mode": "auto", "brightness": 1.0, "wb_r": bad_wb},
+                ).encode()
+            )
+
+    err_wire = cp.encode({"type": "error", "reply_to": 1, "code": "no_frame", "message": "none"})
+    assert cp.decode(err_wire)["code"] == "no_frame"

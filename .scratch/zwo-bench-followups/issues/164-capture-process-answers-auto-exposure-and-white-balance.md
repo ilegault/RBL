@@ -1,6 +1,6 @@
 # 164: The Capture Process answers "auto exposure" and "auto white balance" (protocol 2)
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -37,12 +37,12 @@
 
 ## Acceptance criteria
 
-- [ ] Test `test_protocol_two_carries_auto_commands_and_preview_balance` in `tests/test_capture_protocol.py`: `CAPTURE_PROTOCOL_VERSION == 2`; `auto_exposure`, `auto_white_balance` and a `preview` with `wb_r=2.0, wb_b=0.5` round-trip through encode and decode; a `preview` with `wb_r` 0.1, 5.0 or NaN is rejected; an `error` with code `no_frame` decodes. Also rewrite the protocol constant in `EXPECTED` in `tests/test_capture_config.py` and the `protocol 1` text in the narration test in `tests/test_capture_client.py` (test_open_sequence_is_narrated) in place, to 2.
-- [ ] Test `test_auto_exposure_suggests_without_applying` in `tests/test_capture_process.py` (`child` fixture, `_open`): `auto_exposure` replies `ok` with `exposure_us == 5000`. That is a quarter of the 20 000 µs default: about 2 % of the fake 16-bit frame lies at or above 0.98 of full scale, and the value equals `suggest_exposure_us` on the fake frame for k = 0. A following `set` with `keep_one_in_n: 1` replies settings whose `exposure_us` is still 20 000.
-- [ ] Test `test_auto_white_balance_reads_the_frames_colour` in `tests/test_capture_process.py`: a child started with `--fake-red-scale 0.5`, opened, answers `auto_white_balance` with `wb_r` within 0.05 of 2.0 and `wb_b` within 0.05 of 1.0.
-- [ ] Test `test_auto_commands_refuse_before_open_and_before_a_frame` in `tests/test_capture_process.py`: before `open`, both commands get `error` `not_open`. A child started with `--fake-no-frames` and opened gets `error` `no_frame` for both.
-- [ ] Test `test_preview_white_balance_tints_only_the_preview` in `tests/test_capture_process.py`: open, then `preview` with mode `linear`, brightness 1, `wb_r=4.0`, `wb_b=0.25`. In the next `preview` message, the decoded JPEG (`cv2.imdecode`, BGR) has a mean red at least 2× its mean blue; with `wb_r = wb_b = 1.0` the ratio is between 0.8 and 1.25. A recording made after that (as test_recording_writes_ser_frame_log_and_settings_record does) still has frames equal to the fake camera's frames.
-- [ ] Test `test_client_sends_auto_commands_and_preview_balance` in `tests/test_capture_client.py` (real fake child): after open, `client.auto_exposure()` and `client.auto_white_balance()` return ids `>= 0`, and their `reply` signals carry `exposure_us` and `wb_r`/`wb_b`; `client.set_preview("auto", 1.0, 2.0, 0.5)` gets an `ok`.
+- [x] Test `test_protocol_two_carries_auto_commands_and_preview_balance` in `tests/test_capture_protocol.py`: `CAPTURE_PROTOCOL_VERSION == 2`; `auto_exposure`, `auto_white_balance` and a `preview` with `wb_r=2.0, wb_b=0.5` round-trip through encode and decode; a `preview` with `wb_r` 0.1, 5.0 or NaN is rejected; an `error` with code `no_frame` decodes. Also rewrite the protocol constant in `EXPECTED` in `tests/test_capture_config.py` and the `protocol 1` text in the narration test in `tests/test_capture_client.py` (test_open_sequence_is_narrated) in place, to 2.
+- [x] Test `test_auto_exposure_suggests_without_applying` in `tests/test_capture_process.py` (`child` fixture, `_open`): `auto_exposure` replies `ok` with `exposure_us == 5000`. That is a quarter of the 20 000 µs default: about 2 % of the fake 16-bit frame lies at or above 0.98 of full scale, and the value equals `suggest_exposure_us` on the fake frame for k = 0. A following `set` with `keep_one_in_n: 1` replies settings whose `exposure_us` is still 20 000.
+- [x] Test `test_auto_white_balance_reads_the_frames_colour` in `tests/test_capture_process.py`: a child started with `--fake-red-scale 0.5`, opened, answers `auto_white_balance` with `wb_r` within 0.05 of 2.0 and `wb_b` within 0.05 of 1.0.
+- [x] Test `test_auto_commands_refuse_before_open_and_before_a_frame` in `tests/test_capture_process.py`: before `open`, both commands get `error` `not_open`. A child started with `--fake-no-frames` and opened gets `error` `no_frame` for both.
+- [x] Test `test_preview_white_balance_tints_only_the_preview` in `tests/test_capture_process.py`: open, then `preview` with mode `linear`, brightness 1, `wb_r=4.0`, `wb_b=0.25`. In the next `preview` message, the decoded JPEG (`cv2.imdecode`, BGR) has a mean red at least 2× its mean blue; with `wb_r = wb_b = 1.0` the ratio is between 0.8 and 1.25. A recording made after that (as test_recording_writes_ser_frame_log_and_settings_record does) still has frames equal to the fake camera's frames.
+- [x] Test `test_client_sends_auto_commands_and_preview_balance` in `tests/test_capture_client.py` (real fake child): after open, `client.auto_exposure()` and `client.auto_white_balance()` return ids `>= 0`, and their `reply` signals carry `exposure_us` and `wb_r`/`wb_b`; `client.set_preview("auto", 1.0, 2.0, 0.5)` gets an `ok`.
 
 **What tests may fake:** the camera (`FakeCamera` and its new seams). The child process, the pipe, the protocol and the JPEG are real.
 
@@ -60,4 +60,6 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_c
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-02: Bumped `CAPTURE_PROTOCOL_VERSION` to 2, added `no_frame` error code, `auto_exposure` and `auto_white_balance` commands, and `wb_r`/`wb_b` on `preview` in `capture_protocol.py`, `process.py`, and `capture_client.py`, plus `--fake-no-frames` and `--fake-red-scale` seams on `FakeCamera`. Covered by the 6 acceptance tests across `test_capture_protocol.py`, `test_capture_config.py`, `test_capture_process.py`, and `test_capture_client.py` (all seen failing before implementation; 132 passed in the 5-file gate selection).
 

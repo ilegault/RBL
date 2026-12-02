@@ -385,7 +385,7 @@ def test_open_sequence_is_narrated(client, caplog):
     assert any(m.startswith("Starting Capture Process:") for m in it)
     assert any(m.startswith("Capture Process started, pid ") for m in it)
     assert any(
-        m.startswith("Capture Process hello: protocol 1, cameras ['Fake ASI']")
+        m.startswith("Capture Process hello: protocol 2, cameras ['Fake ASI']")
         for m in it
     )
     assert any(m.startswith("Sent open (id ") for m in it)
@@ -462,6 +462,34 @@ def test_tests_give_the_capture_process_30_s_to_say_hello(qapp, monkeypatch):
     finally:
         for c in clients:
             c.shutdown()
+
+
+def test_client_sends_auto_commands_and_preview_balance(client):
+    spy = Spy(client)
+    client.start("fake")
+    assert wait_until(lambda: spy.hello)
+    client.open()
+    assert wait_until(lambda: spy.opened and spy.preview)
+
+    ae_id = client.auto_exposure()
+    awb_id = client.auto_white_balance()
+    prev_id = client.set_preview("auto", 1.0, 2.0, 0.5)
+    assert ae_id >= 0
+    assert awb_id >= 0
+    assert prev_id >= 0
+
+    assert wait_until(
+        lambda: all(
+            any(cid == target for cid, _ in spy.replies)
+            for target in (ae_id, awb_id, prev_id)
+        )
+    )
+    replies = dict(spy.replies)
+    assert replies[ae_id]["type"] == "ok"
+    assert isinstance(replies[ae_id]["exposure_us"], int)
+    assert replies[awb_id]["type"] == "ok"
+    assert "wb_r" in replies[awb_id] and "wb_b" in replies[awb_id]
+    assert replies[prev_id]["type"] == "ok"
 
 
 

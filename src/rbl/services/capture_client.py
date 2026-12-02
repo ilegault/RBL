@@ -73,6 +73,7 @@ from rbl.config.capture_config import (
     CAPTURE_HELLO_TIMEOUT_S,
     CAPTURE_OPEN_REPLY_TIMEOUT_S,
     CAPTURE_SHUTDOWN_WAIT_S,
+    PREVIEW_WB_DEFAULT,
 )
 from rbl.hardware import capture_protocol as proto
 from rbl.hardware.capture_protocol import cup_position_label
@@ -306,8 +307,20 @@ class CaptureClient(QObject):
     def apply(self, **settings: Any) -> int:
         return self._command(proto.SetCmd(**settings))
 
-    def set_preview(self, mode: str, brightness: float) -> int:
-        return self._command(proto.PreviewCmd(mode, brightness))
+    def set_preview(
+        self,
+        mode: str,
+        brightness: float,
+        wb_r: float = PREVIEW_WB_DEFAULT,
+        wb_b: float = PREVIEW_WB_DEFAULT,
+    ) -> int:
+        return self._command(proto.PreviewCmd(mode, brightness, wb_r, wb_b))
+
+    def auto_exposure(self) -> int:
+        return self._command(proto.AutoExposureCmd())
+
+    def auto_white_balance(self) -> int:
+        return self._command(proto.AutoWhiteBalanceCmd())
 
     def start_recording(
         self,
