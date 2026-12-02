@@ -23,6 +23,13 @@ Exposure and gain each have a no-scroll slider beside their number box
 number box and sends one setting on release, because every exposure or gain
 change starts a new Segment (ADR 0008). Mouse-wheel events are ignored by
 NoScrollSlider so scrolling the tab cannot alter a setpoint.
+
+Row 3 also holds one-shot Auto exposure, Auto white balance and Reset colour
+buttons (ticket 165). Auto exposure measures the current frame once and
+applies one exposure through the normal recorded setting path (never
+continuous auto exposure). Auto white balance and Reset colour adjust the
+Preview white balance only; the Master Recording, photos and Dark Frames
+stay raw.
 """
 from __future__ import annotations
 
@@ -204,6 +211,21 @@ class ZwoControls(QWidget):
         )
         self.slider_brightness.setValue(int(PREVIEW_BRIGHTNESS_DEFAULT * 100))
         row3.addWidget(self.slider_brightness, stretch=1)
+
+        self.btn_auto_exposure = QPushButton("Auto exposure", self)
+        self.btn_auto_exposure.setToolTip(
+            "Measures the current frame once and sets one exposure; "
+            "starts a new segment if recording."
+        )
+        row3.addWidget(self.btn_auto_exposure)
+
+        self.btn_auto_wb = QPushButton("Auto white balance", self)
+        self.btn_auto_wb.setToolTip("Preview only; recorded data stays raw.")
+        row3.addWidget(self.btn_auto_wb)
+
+        self.btn_reset_colour = QPushButton("Reset colour", self)
+        self.btn_reset_colour.setToolTip("Return Preview white balance to 1.0.")
+        row3.addWidget(self.btn_reset_colour)
         lay.addLayout(row3)
 
         # Status line
@@ -227,6 +249,9 @@ class ZwoControls(QWidget):
 
         self.combo_preview.currentIndexChanged.connect(self._on_preview_changed)
         self.slider_brightness.valueChanged.connect(self._on_preview_changed)
+        self.btn_auto_exposure.clicked.connect(self._on_auto_exposure_clicked)
+        self.btn_auto_wb.clicked.connect(self._on_auto_wb_clicked)
+        self.btn_reset_colour.clicked.connect(self._on_reset_colour_clicked)
 
         self.btn_take_darks.clicked.connect(self._on_take_darks_clicked)
 
@@ -289,6 +314,15 @@ class ZwoControls(QWidget):
         brightness = self.slider_brightness.value() / 100.0
         self._recorder.set_zwo_preview(mode, brightness)
 
+    def _on_auto_exposure_clicked(self) -> None:
+        self._recorder.auto_zwo_exposure()
+
+    def _on_auto_wb_clicked(self) -> None:
+        self._recorder.auto_zwo_white_balance()
+
+    def _on_reset_colour_clicked(self) -> None:
+        self._recorder.reset_zwo_white_balance()
+
     def confirm_darks(self) -> bool:
         """Ask operator to cap lens before taking dark frames.
 
@@ -333,6 +367,9 @@ class ZwoControls(QWidget):
             self.spin_keep_one_in_n,
             self.combo_preview,
             self.slider_brightness,
+            self.btn_auto_exposure,
+            self.btn_auto_wb,
+            self.btn_reset_colour,
         ]
         for inp in inputs:
             inp.setEnabled(zwo_open)

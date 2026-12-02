@@ -44,6 +44,9 @@ from rbl.config.capture_config import (
     PREVIEW_BRIGHTNESS_MAX,
     PREVIEW_BRIGHTNESS_MIN,
     PREVIEW_MODE_DEFAULT,
+    PREVIEW_WB_DEFAULT,
+    PREVIEW_WB_MAX,
+    PREVIEW_WB_MIN,
     ZWO_BIT_DEPTH_DEFAULT,
     ZWO_CAMERA_KIND_DEFAULT,
     ZWO_EXPOSURE_US_DEFAULT,
@@ -64,7 +67,11 @@ _ROI_KEYS = ("x", "y", "width", "height")
 
 @dataclass(frozen=True)
 class ZwoSettings:
-    """Frozen ZWO camera settings. ``roi`` None means the full sensor."""
+    """Frozen ZWO camera settings. ``roi`` None means the full sensor.
+
+    ``wb_r`` and ``wb_b`` are Preview-only gains; the Master Recording, photos
+    and Dark Frames stay raw.
+    """
 
     camera_kind: str = ZWO_CAMERA_KIND_DEFAULT
     exposure_us: int = ZWO_EXPOSURE_US_DEFAULT
@@ -75,6 +82,8 @@ class ZwoSettings:
     preview_mode: str = PREVIEW_MODE_DEFAULT
     brightness: float = PREVIEW_BRIGHTNESS_DEFAULT
     last_roi: tuple[int, int, int, int] | None = None  # appended: positional callers stay valid
+    wb_r: float = PREVIEW_WB_DEFAULT
+    wb_b: float = PREVIEW_WB_DEFAULT
 
     @classmethod
     def defaults(cls) -> "ZwoSettings":
@@ -143,6 +152,14 @@ def _check_brightness(v: Any) -> str | None:
     return None
 
 
+def _check_wb(v: Any) -> str | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return "not a finite number"
+    if not PREVIEW_WB_MIN <= v <= PREVIEW_WB_MAX:
+        return f"must be between {PREVIEW_WB_MIN} and {PREVIEW_WB_MAX}"
+    return None
+
+
 _RULES: tuple[tuple[str, Callable[[Any], str | None]], ...] = (
     ("camera_kind", _check_kind),
     ("exposure_us", _check_exposure),
@@ -153,6 +170,8 @@ _RULES: tuple[tuple[str, Callable[[Any], str | None]], ...] = (
     ("keep_one_in_n", _check_keep),
     ("preview_mode", _check_mode),
     ("brightness", _check_brightness),
+    ("wb_r", _check_wb),
+    ("wb_b", _check_wb),
 )
 
 
@@ -173,7 +192,7 @@ def validate_settings(raw: dict) -> tuple[ZwoSettings, list[SettingsLoadWarning]
         if reason is None:
             if key in ("roi", "last_roi") and value is not None:
                 value = tuple(value[k] for k in _ROI_KEYS)
-            elif key == "brightness":
+            elif key in ("brightness", "wb_r", "wb_b"):
                 value = float(value)
             accepted[key] = value
             continue

@@ -508,3 +508,39 @@ def test_sliders_follow_open_and_confirmed_settings(recorder_and_widget, monkeyp
         settings["exposure_us"], exp_ctrl["min"], exp_ctrl["max"]
     )
     assert len(calls) == 0
+
+
+def test_auto_buttons_follow_open_and_call_the_recorder(recorder_and_widget, qapp):
+    rec, widget, _ = recorder_and_widget
+
+    assert not widget.btn_auto_exposure.isEnabled()
+    assert not widget.btn_auto_wb.isEnabled()
+    assert not widget.btn_reset_colour.isEnabled()
+
+    # Clicking Auto exposure before open is impossible (disabled) and sends nothing.
+    QTest.mouseClick(widget.btn_auto_exposure, Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+    assert rec.state()["camera_message"] == ""
+
+    previews: list[object] = []
+    rec.zwo_preview.connect(lambda *args: previews.append(args))
+    rec.connect_zwo()
+    assert wait_until(lambda: rec.state()["zwo_open"])
+    assert wait_until(lambda: bool(rec.state()["zwo_info"]))
+    assert wait_until(lambda: bool(previews), 10.0)
+    qapp.processEvents()
+
+    assert widget.btn_auto_exposure.isEnabled()
+    assert widget.btn_auto_wb.isEnabled()
+    assert widget.btn_reset_colour.isEnabled()
+
+    QTest.mouseClick(widget.btn_auto_exposure, Qt.MouseButton.LeftButton)
+    assert wait_until(lambda: rec.state()["zwo_settings"].get("exposure_us") == 5000, 10.0)
+
+    QTest.mouseClick(widget.btn_auto_wb, Qt.MouseButton.LeftButton)
+    assert wait_until(lambda: rec.state()["camera_message"].startswith("Auto white balance:"), 10.0)
+
+    QTest.mouseClick(widget.btn_reset_colour, Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+    assert rec.state()["zwo_settings"]["wb_r"] == 1.0
+    assert rec.state()["zwo_settings"]["wb_b"] == 1.0
