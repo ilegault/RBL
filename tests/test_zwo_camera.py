@@ -13,6 +13,7 @@ zwoasi 0.2.0 API shape that records all invocations and arguments.
 """
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from pathlib import Path
@@ -26,9 +27,29 @@ from rbl.capture.camera import (
     CameraSettings,
     CaptureCamera,
     ZwoCamera,
+    import_quietly,
 )
 from rbl.hardware import capture_protocol
 from tests.capture_child import CaptureChild
+
+
+class _StandInLib:
+    """Mock ctypes.CDLL handle for ASICamera2.dll."""
+
+    def __init__(self, path: str) -> None:
+        self._name = path
+        self.serial_rc = 0
+
+        def get_sdk_version() -> bytes:
+            return b"1, 41, 0, 0"
+
+        self.ASIGetSDKVersion = get_sdk_version
+
+    def ASIGetSerialNumber(self, camera_id: int | str, arr: Any) -> int:
+        if self.serial_rc == 0:
+            for i in range(8):
+                arr[i] = i + 1
+        return self.serial_rc
 
 
 class _StandInZwoasiModule:
@@ -37,6 +58,7 @@ class _StandInZwoasiModule:
     def __init__(self) -> None:
         self.__version__ = "0.2.0"
         self.sdk_version = "0.2.0"
+        self.zwolib: _StandInLib | None = None
 
         # Bayer patterns
         self.ASI_BAYER_RG = 0
@@ -239,6 +261,16 @@ def stand_in_zwoasi(monkeypatch: pytest.MonkeyPatch) -> _StandInZwoasiModule:
     mod = types.ModuleType("zwoasi")
     for k, v in stand_in.__dict__.items():
         setattr(mod, k, v)
+
+    def init(library_file: str | None = None) -> None:
+        if getattr(mod, "zwolib", None) is not None:
+            return
+        mod.zwolib = _StandInLib(library_file or "")  # type: ignore[attr-defined]
+        stand_in.init_calls.append(library_file)
+        stand_in.call_sequence.append(f"init:{library_file}")
+
+    mod.init = init  # type: ignore[attr-defined]
+    stand_in.init = init
     monkeypatch.setitem(sys.modules, "zwoasi", mod)
     return stand_in
 
@@ -275,8 +307,8 @@ def test_info_and_bayer_mapping(
     assert info.sensor_width == 3840
     assert info.sensor_height == 2160
     assert info.model == "ZWO ASI585MC"
-    assert info.serial == "TEST_SERIAL_585"
-    assert info.sdk_version == "0.2.0"
+    assert info.serial == "0102030405060708"
+    assert info.sdk_version == "1, 41, 0, 0"
 
     controls = cam.controls()
     assert set(controls.keys()) == {"Exposure", "Gain", "Offset", "BandWidth"}
@@ -481,4 +513,65 @@ def test_apply_invalid_bit_depth(stand_in_zwoasi: _StandInZwoasiModule) -> None:
     )
     with pytest.raises(ValueError, match="Unsupported bit depth: 12"):
         cam.apply(bad_settings)
+
+
+def test_a_library_found_on_path_is_replaced_by_the_explicit_one(
+    stand_in_zwoasi: _StandInZwoasiModule,
+) -> None:
+    zwoasi_mod = sys.modules["zwoasi"]
+    zwoasi_mod.zwolib = _StandInLib("C:/other/ASICamera2.dll")  # type: ignore[attr-defined]
+    ZwoCamera("C:/x/ASICamera2.dll").open(0)
+    assert zwoasi_mod.zwolib._name == "C:/x/ASICamera2.dll"  # type: ignore[attr-defined]
+    assert stand_in_zwoasi.init_calls == ["C:/x/ASICamera2.dll"]
+
+    existing_lib = _StandInLib("C:/x/ASICamera2.dll")
+    zwoasi_mod.zwolib = existing_lib  # type: ignore[attr-defined]
+    ZwoCamera("C:/x/ASICamera2.dll").open(0)
+    assert zwoasi_mod.zwolib is existing_lib  # type: ignore[attr-defined]
+
+
+def test_import_quietly_hides_only_the_import_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    probe = tmp_path / "noisy_import_probe.py"
+    probe.write_text(
+        'import logging\nlogging.warning("ASI SDK library not found")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "noisy_import_probe", raising=False)
+
+    with caplog.at_level(logging.WARNING):
+        mod = import_quietly("noisy_import_probe")
+        assert mod.__name__ == "noisy_import_probe"
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+        logging.getLogger("probe").warning("after")
+        assert any(r.name == "probe" and r.message == "after" for r in caplog.records)
+
+
+def test_serial_and_sdk_version_fall_back_with_a_warning(
+    stand_in_zwoasi: _StandInZwoasiModule,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    lib = _StandInLib("C:/x/ASICamera2.dll")
+    lib.serial_rc = 16
+    del lib.ASIGetSDKVersion
+    sys.modules["zwoasi"].zwolib = lib  # type: ignore[attr-defined]
+
+    with caplog.at_level(logging.WARNING, logger="rbl.capture"):
+        cam = ZwoCamera("C:/x/ASICamera2.dll")
+        cam.open(0)
+
+    info = cam.info()
+    assert info.serial == "TEST_SERIAL_585"
+    assert any(
+        r.name == "rbl.capture"
+        and r.levelno == logging.WARNING
+        and "ZWO serial number unavailable" in r.message
+        for r in caplog.records
+    )
+    assert info.sdk_version == "unknown (zwoasi 0.2.0)"
 

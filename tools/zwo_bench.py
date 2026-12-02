@@ -43,6 +43,8 @@ TYPICAL USE
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import time
 
 import numpy as np
@@ -78,9 +80,25 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    import zwoasi  # imported here so --help works without it
+    logging.disable(logging.WARNING)
+    try:
+        import zwoasi  # imported here so --help works without it
+    finally:
+        logging.disable(logging.NOTSET)
 
+    lib = getattr(zwoasi, "zwolib", None)
+    if lib is not None:
+        loaded_name = getattr(lib, "_name", "") or ""
+        if os.path.normcase(os.path.abspath(loaded_name)) != os.path.normcase(
+            os.path.abspath(args.sdk_dll)
+        ):
+            zwoasi.zwolib = None  # type: ignore[attr-defined]
     zwoasi.init(args.sdk_dll)
+    loaded_lib = getattr(zwoasi, "zwolib", None)
+    loaded_path = (
+        getattr(loaded_lib, "_name", args.sdk_dll) if loaded_lib is not None else args.sdk_dll
+    )
+    print(f"ZWO library loaded: {loaded_path}")
     cam = zwoasi.Camera(args.camera_index)
     info = cam.get_camera_property()
     full_w, full_h = int(info["MaxWidth"]), int(info["MaxHeight"])
