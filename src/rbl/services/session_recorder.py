@@ -37,14 +37,15 @@ Threading:
   Camera thread: VideoRecorder (moved there via moveToThread), frames.csv
   Transcode thread: TranscodeQueue
 
-Camera message (ticket 102): ``state()["camera_message"]`` / ``["camera_message_level"]``
+Camera message (tickets 102, 160): ``state()["camera_message"]`` / ``["camera_message_level"]``
 is one standing line saying where a camera Open got to ("Starting Capture Process…",
-"Opening camera…", "Opened <model> <serial>") or why it stopped (the CaptureClient's
-error text, or the open-reply timeout warning).  It exists because a ``status`` signal is
-a one-shot: an operator who looked away missed it and the Open button just stayed quiet.
-Every status text goes through ``_announce`` so both cameras share the one line.
-``zwo_opening`` is the one-open-at-a-time lock enforced here (a disabled button is not the
-lock); it clears on opened, error, timeout, child exit and disconnect.
+"Opening camera…", "Opened <model> <serial>"), what a still action did ("Taking N Dark Frames…",
+"Dark Frame saved: <file>", "Dark Frames not saved: <message>", "Photo saved: <names>"), or
+why it stopped (the CaptureClient's error text, or the open-reply timeout warning).  It exists
+because a ``status`` signal is a one-shot: an operator who looked away missed it and the
+Open button just stayed quiet.  Every status text goes through ``_announce`` so both cameras
+share the one line.  ``zwo_opening`` is the one-open-at-a-time lock enforced here (a disabled
+button is not the lock); it clears on opened, error, timeout, child exit and disconnect.
 
 The VideoRecorder lives on the camera thread so AVI writes never touch the GUI
 thread.  offer_frame() is connected to CameraSource.frame_ready with
@@ -54,6 +55,7 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import logging
 import math
 import os
 import shutil
@@ -98,6 +100,8 @@ from rbl.services.vacuum_logger import (
 )
 from rbl.services.video_recorder import VideoRecorder
 from rbl.services.video_transcoder import TranscodeQueue, ffmpeg_version, find_ffmpeg
+
+_log = logging.getLogger(__name__)
 
 
 def _logs_dir() -> str:
@@ -204,6 +208,7 @@ class SessionRecorder(QObject):
         self._zwo_photo_snaps: dict[int, dict] = {}
         self._pending_start_recording_id: int = -1
         self._pending_set_ids: set[int] = set()
+        self._pending_darks_ids: set[int] = set()
 
         if self._capture is not None:
             self._capture.preview.connect(self.zwo_preview)
@@ -411,7 +416,11 @@ class SessionRecorder(QObject):
         if self._capture is None or not self._capture.is_open():
             self._announce("Cannot take dark frames: camera is not open", "warn")
             return -1
-        return self._capture.take_darks(str(paths.ZWO_DARKS_DIR), frames)
+        self._set_camera_message(f"Taking {frames} Dark Frames…", "neutral")
+        cmd_id = self._capture.take_darks(str(paths.ZWO_DARKS_DIR), frames)
+        if cmd_id >= 0:
+            self._pending_darks_ids.add(cmd_id)
+        return cmd_id
 
     # ---- session control ---------------------------------------------------
 
@@ -1068,6 +1077,15 @@ class SessionRecorder(QObject):
 
     def _on_zwo_reply(self, reply_to: int, msg: dict) -> None:
         mtype = msg.get("type")
+        if reply_to in self._pending_darks_ids:
+            self._pending_darks_ids.remove(reply_to)
+            if mtype == "ok":
+                self._announce(f"Dark Frame saved: {msg['file']}", "ok")
+                _log.info("Dark Frame saved: %s", msg["file"])
+            elif mtype == "error":
+                self._announce(f"Dark Frames not saved: {msg.get('message', '')}", "warn")
+                _log.warning("Dark Frames not saved: %s", msg.get("message", ""))
+            return
         if reply_to == self._pending_start_recording_id:
             self._pending_start_recording_id = -1
             self._zwo_starting_video = False
@@ -1160,6 +1178,11 @@ class SessionRecorder(QObject):
                         self._write_manifest()
                         self.state_changed.emit()
 
+                    self._announce(
+                        "Photo saved: " + ", ".join(os.path.basename(f) for f in files),
+                        "ok",
+                    )
+                    _log.info("Photo saved: %s", ", ".join(files))
                     self.photo_taken.emit(files[0])
 
     # ---- internal: CSV / events / manifest ---------------------------------

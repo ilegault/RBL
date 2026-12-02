@@ -1,6 +1,6 @@
 # 160: Take Darks and Take Photo say what they saved, on screen and in rbl.log
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -28,10 +28,10 @@ On the bench, three Dark Frames were saved, but nothing appeared on screen and n
 
 ## Acceptance criteria
 
-- [ ] Test `test_take_darks_announces_progress_then_the_saved_path` in `tests/test_session_recorder_zwo.py` (fake child; darks dir redirected to `tmp_path`): right after `rec.take_darks(2)`, `state()["camera_message"] == "Taking 2 Dark Frames…"`. Then `wait_until` the message starts with `Dark Frame saved: `. The text after the prefix is an existing `.fits` file under the redirected darks dir, `camera_message_level == "ok"`, and `caplog` holds an INFO record whose message is the same text.
-- [ ] Test `test_dark_frames_that_cannot_be_written_say_why` in `tests/test_session_recorder_zwo.py`: create `tmp_path/"blocker"` as a regular file and redirect the darks dir to `tmp_path/"blocker"/"darks"`, so the Capture Process cannot create its folder. After `rec.take_darks(1)`, `wait_until` `camera_message` starts with `Dark Frames not saved: `, the level is `"warn"`, and `caplog` holds a WARNING with that text.
-- [ ] Test `test_take_photo_announces_the_saved_file_names` in `tests/test_session_recorder_zwo.py`: camera open, no session, `rec.take_photo(1)`. `wait_until` `camera_message` starts with `Photo saved: `, the named file exists in the photos folder, and `caplog` has an INFO `Photo saved: ` record that contains the full path.
-- [ ] (no test: CI's full suite) No test is deleted; the existing darks, photo and session tests in `tests/test_session_recorder_zwo.py`, `tests/test_zwo_controls.py` and `tests/test_capture_process.py` pass unchanged.
+- [x] Test `test_take_darks_announces_progress_then_the_saved_path` in `tests/test_session_recorder_zwo.py` (fake child; darks dir redirected to `tmp_path`): right after `rec.take_darks(2)`, `state()["camera_message"] == "Taking 2 Dark Frames…"`. Then `wait_until` the message starts with `Dark Frame saved: `. The text after the prefix is an existing `.fits` file under the redirected darks dir, `camera_message_level == "ok"`, and `caplog` holds an INFO record whose message is the same text.
+- [x] Test `test_dark_frames_that_cannot_be_written_say_why` in `tests/test_session_recorder_zwo.py`: create `tmp_path/"blocker"` as a regular file and redirect the darks dir to `tmp_path/"blocker"/"darks"`, so the Capture Process cannot create its folder. After `rec.take_darks(1)`, `wait_until` `camera_message` starts with `Dark Frames not saved: `, the level is `"warn"`, and `caplog` holds a WARNING with that text.
+- [x] Test `test_take_photo_announces_the_saved_file_names` in `tests/test_session_recorder_zwo.py`: camera open, no session, `rec.take_photo(1)`. `wait_until` `camera_message` starts with `Photo saved: `, the named file exists in the photos folder, and `caplog` has an INFO `Photo saved: ` record that contains the full path.
+- [x] (no test: CI's full suite) No test is deleted; the existing darks, photo and session tests in `tests/test_session_recorder_zwo.py`, `tests/test_zwo_controls.py` and `tests/test_capture_process.py` pass unchanged.
 
 **What tests may fake:** the camera (the fake Capture Process child, as the existing tests use). The recorder, the client and the files on disk are real, in `tmp_path`.
 
@@ -49,4 +49,11 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+**Done (2026-12-02):**
+- Added module logger `_log` to `src/rbl/services/session_recorder.py` and updated the module docstring's camera-message paragraph.
+- `SessionRecorder.take_darks` now sets `camera_message` to `"Taking {frames} Dark Frames…"` (`"neutral"`) and tracks the command id in `_pending_darks_ids`.
+- `SessionRecorder._on_zwo_reply` handles `_pending_darks_ids` replies by announcing and logging `"Dark Frame saved: <file>"` (`"ok"`, INFO) or `"Dark Frames not saved: <message>"` (`"warn"`, WARNING), and the photo `"files"` branch announces `"Photo saved: <basenames>"` (`"ok"`) and logs full paths at INFO.
+- Covered by `test_take_darks_announces_progress_then_the_saved_path`, `test_dark_frames_that_cannot_be_written_say_why`, and `test_take_photo_announces_the_saved_file_names` in `tests/test_session_recorder_zwo.py`; local gate and 119 selected tests across 8 files passed.
+- Bench verification on the real ZWO camera is covered by ticket 166.
 
