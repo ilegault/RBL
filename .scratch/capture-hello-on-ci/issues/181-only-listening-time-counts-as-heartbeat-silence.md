@@ -1,6 +1,6 @@
 # 181: Only time the Capture Process spends listening counts as heartbeat silence
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
