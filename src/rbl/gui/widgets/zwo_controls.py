@@ -17,9 +17,16 @@ what was typed.
 Repacked into three compact rows plus status line (ticket 89): row 1 exposure,
 gain, bit depth, keep 1 in N; row 2 ROI, Full sensor, Take Darks; row 3 Preview
 stretch and brightness.
+
+Exposure and gain each have a no-scroll slider beside their number box
+(ticket 162). Tracking is off on both sliders so dragging updates only the
+number box and sends one setting on release, because every exposure or gain
+change starts a new Segment (ADR 0008). Mouse-wheel events are ignored by
+NoScrollSlider so scrolling the tab cannot alter a setpoint.
 """
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt
@@ -39,6 +46,7 @@ from rbl.config.capture_config import (
     PREVIEW_BRIGHTNESS_DEFAULT,
     PREVIEW_BRIGHTNESS_MAX,
     PREVIEW_BRIGHTNESS_MIN,
+    ZWO_EXPOSURE_SLIDER_STEPS,
     ZWO_EXPOSURE_US_DEFAULT,
     ZWO_GAIN_DEFAULT,
 )
@@ -64,12 +72,42 @@ def preview_caption(mode: str) -> str:
     return "Linear display"
 
 
+def slider_to_exposure_us(pos: int, min_us: int, max_us: int) -> int:
+    """Map an integer slider position in [0, ZWO_EXPOSURE_SLIDER_STEPS] to exposure in us.
+
+    Logarithmic over [max(min_us, 1), max_us] so both microsecond and second
+    exposures have usable resolution.
+    """
+    if max_us <= min_us:
+        return min_us
+    steps = ZWO_EXPOSURE_SLIDER_STEPS
+    clamped_pos = max(0, min(steps, pos))
+    lo = math.log(max(min_us, 1))
+    hi = math.log(max_us)
+    us = round(math.exp(lo + clamped_pos / steps * (hi - lo)))
+    return max(min_us, min(max_us, us))
+
+
+def exposure_us_to_slider(exposure_us: int, min_us: int, max_us: int) -> int:
+    """Inverse of slider_to_exposure_us: map exposure in us to [0, ZWO_EXPOSURE_SLIDER_STEPS]."""
+    if max_us <= min_us:
+        return 0
+    steps = ZWO_EXPOSURE_SLIDER_STEPS
+    lo = math.log(max(min_us, 1))
+    hi = math.log(max_us)
+    clamped_us = max(max(min_us, 1), min(max_us, exposure_us))
+    pos = round((math.log(clamped_us) - lo) / (hi - lo) * steps)
+    return max(0, min(steps, pos))
+
+
 class ZwoControls(QWidget):
     """Widget displaying ZWO camera settings, preview sliders, and status."""
 
     def __init__(self, recorder: SessionRecorder, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._recorder = recorder
+        self._exposure_min_us = 1
+        self._exposure_max_us = 1
 
         self._build_ui()
         self._connect_signals()
@@ -91,11 +129,21 @@ class ZwoControls(QWidget):
         row1.addWidget(self.spin_exposure_ms)
         row1.addWidget(QLabel("ms"))
 
+        self.slider_exposure = NoScrollSlider(Qt.Orientation.Horizontal, self)
+        self.slider_exposure.setRange(0, ZWO_EXPOSURE_SLIDER_STEPS)
+        self.slider_exposure.setTracking(False)
+        row1.addWidget(self.slider_exposure, stretch=1)
+
         row1.addWidget(QLabel("Gain:"))
         self.spin_gain = NoScrollSpinBox(self)
         self.spin_gain.setRange(0, 1000)
         self.spin_gain.setValue(ZWO_GAIN_DEFAULT)
         row1.addWidget(self.spin_gain)
+
+        self.slider_gain = NoScrollSlider(Qt.Orientation.Horizontal, self)
+        self.slider_gain.setRange(0, 1000)
+        self.slider_gain.setTracking(False)
+        row1.addWidget(self.slider_gain, stretch=1)
 
         row1.addWidget(QLabel("Bit depth:"))
         self.combo_bit_depth = NoScrollComboBox(self)
@@ -164,7 +212,11 @@ class ZwoControls(QWidget):
 
     def _connect_signals(self) -> None:
         self.spin_exposure_ms.editingFinished.connect(self._on_exposure_edited)
+        self.slider_exposure.sliderMoved.connect(self._on_exposure_slider_moved)
+        self.slider_exposure.valueChanged.connect(self._on_exposure_slider_changed)
         self.spin_gain.valueChanged.connect(self._on_gain_changed)
+        self.slider_gain.sliderMoved.connect(self._on_gain_slider_moved)
+        self.slider_gain.valueChanged.connect(self._on_gain_slider_changed)
         self.combo_bit_depth.currentIndexChanged.connect(self._on_bit_depth_changed)
         self.spin_keep_one_in_n.valueChanged.connect(self._on_keep_one_in_n_changed)
 
@@ -187,8 +239,30 @@ class ZwoControls(QWidget):
         ms = self.spin_exposure_ms.value()
         self._recorder.set_zwo_settings(exposure_us=round(ms * 1000))
 
+    def _on_exposure_slider_moved(self, pos: int) -> None:
+        us = slider_to_exposure_us(pos, self._exposure_min_us, self._exposure_max_us)
+        self.spin_exposure_ms.blockSignals(True)
+        try:
+            self.spin_exposure_ms.setValue(us / 1000.0)
+        finally:
+            self.spin_exposure_ms.blockSignals(False)
+
+    def _on_exposure_slider_changed(self, pos: int) -> None:
+        us = slider_to_exposure_us(pos, self._exposure_min_us, self._exposure_max_us)
+        self._recorder.set_zwo_settings(exposure_us=us)
+
     def _on_gain_changed(self, value: int) -> None:
         self._recorder.set_zwo_settings(gain=value)
+
+    def _on_gain_slider_moved(self, pos: int) -> None:
+        self.spin_gain.blockSignals(True)
+        try:
+            self.spin_gain.setValue(pos)
+        finally:
+            self.spin_gain.blockSignals(False)
+
+    def _on_gain_slider_changed(self, pos: int) -> None:
+        self._recorder.set_zwo_settings(gain=pos)
 
     def _on_bit_depth_changed(self, idx: int) -> None:
         depth = self.combo_bit_depth.currentData()
@@ -247,7 +321,9 @@ class ZwoControls(QWidget):
         # Enablement of inputs
         inputs = [
             self.spin_exposure_ms,
+            self.slider_exposure,
             self.spin_gain,
+            self.slider_gain,
             self.combo_bit_depth,
             self.spin_roi_x,
             self.spin_roi_y,
@@ -278,34 +354,46 @@ class ZwoControls(QWidget):
         for spn in (self.spin_roi_x, self.spin_roi_y, self.spin_roi_width, self.spin_roi_height):
             spn.setEnabled(zwo_open and not zwo_recording)
 
-        # Control ranges
+        # Control ranges and display values with signals blocked
         controls = info.get("controls", {})
-        if "Exposure" in controls:
-            exp_ctrl = controls["Exposure"]
-            self.spin_exposure_ms.setRange(exp_ctrl["min"] / 1000.0, exp_ctrl["max"] / 1000.0)
-
-        if "Gain" in controls:
-            gain_ctrl = controls["Gain"]
-            self.spin_gain.setRange(gain_ctrl["min"], gain_ctrl["max"])
-
-        sw = info.get("sensor_width", 0)
-        sh = info.get("sensor_height", 0)
-        if sw > 0:
-            self.spin_roi_x.setRange(0, sw)
-            self.spin_roi_width.setRange(0, sw)
-        if sh > 0:
-            self.spin_roi_y.setRange(0, sh)
-            self.spin_roi_height.setRange(0, sh)
-
-        # Display values with signals blocked
         for w in inputs:
             w.blockSignals(True)
         try:
+            if "Exposure" in controls:
+                exp_ctrl = controls["Exposure"]
+                self._exposure_min_us = exp_ctrl["min"]
+                self._exposure_max_us = exp_ctrl["max"]
+                self.spin_exposure_ms.setRange(
+                    exp_ctrl["min"] / 1000.0, exp_ctrl["max"] / 1000.0
+                )
+
+            if "Gain" in controls:
+                gain_ctrl = controls["Gain"]
+                self.spin_gain.setRange(gain_ctrl["min"], gain_ctrl["max"])
+                self.slider_gain.setRange(gain_ctrl["min"], gain_ctrl["max"])
+
+            sw = info.get("sensor_width", 0)
+            sh = info.get("sensor_height", 0)
+            if sw > 0:
+                self.spin_roi_x.setRange(0, sw)
+                self.spin_roi_width.setRange(0, sw)
+            if sh > 0:
+                self.spin_roi_y.setRange(0, sh)
+                self.spin_roi_height.setRange(0, sh)
+
             if "exposure_us" in settings:
                 self.spin_exposure_ms.setValue(settings["exposure_us"] / 1000.0)
+                self.slider_exposure.setValue(
+                    exposure_us_to_slider(
+                        settings["exposure_us"],
+                        self._exposure_min_us,
+                        self._exposure_max_us,
+                    )
+                )
 
             if "gain" in settings:
                 self.spin_gain.setValue(settings["gain"])
+                self.slider_gain.setValue(settings["gain"])
 
             if "bit_depth" in settings:
                 idx = self.combo_bit_depth.findData(settings["bit_depth"])

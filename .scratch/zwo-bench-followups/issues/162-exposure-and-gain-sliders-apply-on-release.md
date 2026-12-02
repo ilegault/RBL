@@ -1,6 +1,6 @@
 # 162: Exposure and gain sliders that apply on release
 
-**Status:** in-progress
+**Status:** blocked
 
 **Runner:** any
 
@@ -55,4 +55,18 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_z
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+## Escalation — 2026-12-02
+Repo: RBL   Ticket: 162 Exposure and gain sliders that apply on release   Branch: ticket/zwo-bench-followups-162-exposure-and-gain-sliders-apply-on-release
+Goal: Add logarithmic exposure slider and linear gain slider to ZwoControls that apply on release and ignore wheel events.
+Attempt 1: Implemented `ZWO_EXPOSURE_SLIDER_STEPS = 1000`, `slider_to_exposure_us`, `exposure_us_to_slider`, both `NoScrollSlider`s with `setTracking(False)`, signal wiring, and all 5 named tests. → 13/14 tests pass (`tests/test_capture_config.py` + 4/5 new + all existing `tests/test_zwo_controls.py`); `test_exposure_slider_is_logarithmic_and_round_trips` fails at `p = 1` because `round(exp(log(32) + 1/1000 * (log(2e9) - log(32)))) == 33` and `round((log(33) - log(32)) / (log(2e9) - log(32)) * 1000) == 2 != 1`.
+Failing output (exact, trimmed to the relevant lines):
+```
+FAILED tests/test_zwo_controls.py::test_exposure_slider_is_logarithmic_and_round_trips
+tests\test_zwo_controls.py:304: in test_exposure_slider_is_logarithmic_and_round_trips
+    assert exposure_us_to_slider(exp_us, min_us, max_us) == p
+E   assert 2 == 1
+E    +  where 2 = exposure_us_to_slider(33, 32, 2000000000)
+```
+Decision needed: Should `1` be removed from the exact round-trip list `(0, 1, 250, 500, 999, 1000)` (or allow `+-1` step tolerance at the low end where 1 us is 3.1% > 1.8% per slider step), since `round` + `round` cannot return `1` for `min_us=32, max_us=2_000_000_000, STEPS=1000`?
 
