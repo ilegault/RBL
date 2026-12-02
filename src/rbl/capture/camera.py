@@ -152,9 +152,18 @@ FAKE_CONTROLS: dict[str, dict[str, int]] = {
 class FakeCamera:
     """Deterministic simulated camera implementing CaptureCamera."""
 
-    def __init__(self, fail_after: int | None = None, open_delay_s: float = 0.0) -> None:
+    def __init__(
+        self,
+        fail_after: int | None = None,
+        open_delay_s: float = 0.0,
+        *,
+        no_frames: bool = False,
+        red_scale: float = 1.0,
+    ) -> None:
         self._fail_after = fail_after
         self._open_delay_s = open_delay_s
+        self._no_frames = no_frames
+        self._red_scale = red_scale
         self._streaming = False
         self._k = 0
         self._info = CameraInfo(
@@ -213,7 +222,7 @@ class FakeCamera:
         self._streaming = True
 
     def get_frame(self, timeout_ms: int) -> np.ndarray | None:
-        if not self._streaming:
+        if not self._streaming or self._no_frames:
             time.sleep(timeout_ms / 1000.0)
             return None
 
@@ -235,6 +244,15 @@ class FakeCamera:
             frame = (((k * 7 + x + 3 * y) % 4096) << 4).astype(np.uint16)
         else:
             frame = ((k + x + y) % 256).astype(np.uint8)
+
+        if self._red_scale != 1.0:
+            # FAKE_BAYER_PATTERN is "RG": red sites are even rows, even columns.
+            max_val = np.iinfo(frame.dtype).max
+            frame[0::2, 0::2] = np.clip(
+                frame[0::2, 0::2].astype(np.float64) * self._red_scale,
+                0,
+                max_val,
+            ).astype(frame.dtype)
 
         return frame
 

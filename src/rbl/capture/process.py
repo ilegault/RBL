@@ -131,11 +131,13 @@ from rbl.config.capture_config import (
     CAPTURE_WRITE_QUEUE_FRAMES,
     PREVIEW_BRIGHTNESS_DEFAULT,
     PREVIEW_MODE_DEFAULT,
+    PREVIEW_WB_DEFAULT,
     ZWO_BIT_DEPTH_DEFAULT,
     ZWO_EXPOSURE_US_DEFAULT,
     ZWO_GAIN_DEFAULT,
 )
 from rbl.hardware import capture_protocol
+from rbl.hardware.auto_adjust import grey_world_gains, suggest_exposure_us
 from rbl.hardware.capture_protocol import (
     estimate_bytes_per_hour,
     snap_roi,
@@ -233,6 +235,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="Fake camera only: sleep SECONDS in open before sending reply",
     )
+    parser.add_argument(
+        "--fake-no-frames",
+        action="store_true",
+        help="Fake camera only: get_frame sleeps its timeout and returns None",
+    )
+    parser.add_argument(
+        "--fake-red-scale",
+        type=float,
+        default=1.0,
+        metavar="F",
+        help="Fake camera only: multiply red Bayer sites of generated frames by F",
+    )
     return parser
 
 
@@ -274,6 +288,8 @@ class CaptureProcess:
         self._settings_generation = 0
         self._preview_mode = PREVIEW_MODE_DEFAULT
         self._preview_brightness = PREVIEW_BRIGHTNESS_DEFAULT
+        self._preview_wb_r = PREVIEW_WB_DEFAULT
+        self._preview_wb_b = PREVIEW_WB_DEFAULT
 
         self._heartbeat_silence_s = 0.0
         self._last_loop_time: float | None = None
@@ -465,6 +481,10 @@ class CaptureProcess:
             self._handle_set(cmd_id, cmd)
         elif cmd_type == "preview":
             self._handle_preview(cmd_id, cmd)
+        elif cmd_type == "auto_exposure":
+            self._handle_auto_exposure(cmd_id)
+        elif cmd_type == "auto_white_balance":
+            self._handle_auto_white_balance(cmd_id)
         elif cmd_type == "heartbeat":
             # Heartbeat received; no reply
             pass
@@ -666,7 +686,47 @@ class CaptureProcess:
     def _handle_preview(self, cmd_id: int, cmd: dict[str, Any]) -> None:
         self._preview_mode = cmd.get("mode", self._preview_mode)
         self._preview_brightness = cmd.get("brightness", self._preview_brightness)
+        self._preview_wb_r = cmd.get("wb_r", self._preview_wb_r)
+        self._preview_wb_b = cmd.get("wb_b", self._preview_wb_b)
         self._send({"type": "ok", "reply_to": cmd_id})
+
+    def _latest_frame_or_error(self, cmd_id: int) -> np.ndarray | None:
+        if self._refuse_not_open(cmd_id):
+            return None
+        with self._latest_frame_lock:
+            frame = None if self._latest_frame is None else self._latest_frame.copy()
+        if frame is None:
+            self._send({
+                "type": "error",
+                "reply_to": cmd_id,
+                "code": "no_frame",
+                "message": "no frame has arrived since open",
+            })
+            return None
+        return frame
+
+    def _handle_auto_exposure(self, cmd_id: int) -> None:
+        frame = self._latest_frame_or_error(cmd_id)
+        if frame is None:
+            return
+        assert self._applied_settings is not None
+        exp_ctrl = self._camera.controls()["Exposure"]
+        exposure_us = suggest_exposure_us(
+            frame,
+            self._applied_settings.bit_depth,
+            self._applied_settings.exposure_us,
+            exp_ctrl["min"],
+            exp_ctrl["max"],
+        )
+        self._send({"type": "ok", "reply_to": cmd_id, "exposure_us": int(exposure_us)})
+
+    def _handle_auto_white_balance(self, cmd_id: int) -> None:
+        frame = self._latest_frame_or_error(cmd_id)
+        if frame is None:
+            return
+        assert self._camera_info is not None
+        wb_r, wb_b = grey_world_gains(frame, self._camera_info.bayer_pattern)
+        self._send({"type": "ok", "reply_to": cmd_id, "wb_r": float(wb_r), "wb_b": float(wb_b)})
 
     def _handle_start_recording(self, cmd_id: int, cmd: dict[str, Any]) -> None:
         if not self._is_open or self._camera_info is None:
@@ -1098,6 +1158,8 @@ class CaptureProcess:
                 self._applied_settings.bit_depth,
                 self._preview_mode,
                 self._preview_brightness,
+                self._preview_wb_r,
+                self._preview_wb_b,
             )
             bgr = cv2.cvtColor(stretched, cv2.COLOR_RGB2BGR)
             success, buf = cv2.imencode(
@@ -1145,10 +1207,12 @@ def main(argv: list[str]) -> int:
         or args.fake_fatal is not None
         or args.fake_no_hello
         or args.fake_open_delay_s != 0.0
+        or args.fake_no_frames
+        or args.fake_red_scale != 1.0
     ):
         parser.error(
-            "--fake-cameras-empty, --fake-fatal, --fake-no-hello and --fake-open-delay-s "
-            "need --camera fake"
+            "--fake-cameras-empty, --fake-fatal, --fake-no-hello, --fake-open-delay-s, "
+            "--fake-no-frames and --fake-red-scale need --camera fake"
         )
 
     send_lock = threading.Lock()
@@ -1192,6 +1256,8 @@ def main(argv: list[str]) -> int:
         camera = FakeCamera(
             fail_after=args.fake_fail_after,
             open_delay_s=args.fake_open_delay_s,
+            no_frames=args.fake_no_frames,
+            red_scale=args.fake_red_scale,
         )
 
     process = CaptureProcess(

@@ -52,8 +52,14 @@ Every command also carries ``id: int``.
     ``type`` and ``id``.
     reply: ``settings`` (as applied, after snapping).
 ``preview``
-    fields: ``mode: "auto"|"linear"``, ``brightness: finite number``.
+    fields: ``mode: "auto"|"linear"``, ``brightness: finite number``,
+    optional ``wb_r: finite in [PREVIEW_WB_MIN, PREVIEW_WB_MAX]``,
+    optional ``wb_b: finite in [PREVIEW_WB_MIN, PREVIEW_WB_MAX]``.
     reply: none.
+``auto_exposure``
+    fields: none. reply: ``exposure_us: int``.
+``auto_white_balance``
+    fields: none. reply: ``wb_r: float, wb_b: float``.
 ``start_recording``
     fields: ``folder: str`` (absolute session folder), ``session_t0_utc: str``
     (ISO 8601), ``first_segment_index: int >= 0``,
@@ -101,8 +107,8 @@ ERROR CODES
 -----------
 Refusals use ``error`` with these codes and no other: ``not_open``,
 ``already_recording``, ``not_recording``, ``recording`` (command not allowed
-while recording: ``take_darks``, ``close``), ``low_disk``, ``bad_request``,
-``camera_error``.
+while recording: ``take_darks``, ``close``), ``low_disk``, ``no_frame``,
+``bad_request``, ``camera_error``.
 
 VALIDATION
 ----------
@@ -123,6 +129,9 @@ from rbl.config.capture_config import (
     CAPTURE_KEEP_ONE_IN_N_MAX,
     CAPTURE_PHOTO_BURST_MAX,
     CAPTURE_PROTOCOL_VERSION,
+    PREVIEW_WB_DEFAULT,
+    PREVIEW_WB_MAX,
+    PREVIEW_WB_MIN,
 )
 from rbl.hardware.cup_status import CupPosition
 
@@ -137,6 +146,7 @@ ERROR_CODES = (
     "not_recording",
     "recording",
     "low_disk",
+    "no_frame",
     "bad_request",
     "camera_error",
 )
@@ -171,6 +181,10 @@ def _is_number(v: Any) -> bool:
 
 def _finite(v: Any) -> bool:
     return _is_number(v) and math.isfinite(v)
+
+
+def _finite_range(lo: float, hi: float) -> _Check:
+    return lambda v: _finite(v) and lo <= v <= hi
 
 
 def _is_bool(v: Any) -> bool:
@@ -231,7 +245,16 @@ _COMMANDS: dict[str, _Schema] = {
         },
         True,
     ),
-    "preview": ({"mode": _str_in("auto", "linear"), "brightness": _finite}, {}, False),
+    "preview": (
+        {"mode": _str_in("auto", "linear"), "brightness": _finite},
+        {
+            "wb_r": _finite_range(PREVIEW_WB_MIN, PREVIEW_WB_MAX),
+            "wb_b": _finite_range(PREVIEW_WB_MIN, PREVIEW_WB_MAX),
+        },
+        False,
+    ),
+    "auto_exposure": ({}, {}, False),
+    "auto_white_balance": ({}, {}, False),
     "start_recording": (
         {
             "folder": _nonempty_str,
@@ -406,6 +429,8 @@ class SetCmd:
 class PreviewCmd:
     mode: str
     brightness: float
+    wb_r: float = PREVIEW_WB_DEFAULT
+    wb_b: float = PREVIEW_WB_DEFAULT
     id: int = 0
 
     def to_message(self, cmd_id: int) -> dict[str, Any]:
@@ -414,7 +439,25 @@ class PreviewCmd:
             "id": cmd_id,
             "mode": self.mode,
             "brightness": self.brightness,
+            "wb_r": self.wb_r,
+            "wb_b": self.wb_b,
         }
+
+
+@dataclass(frozen=True)
+class AutoExposureCmd:
+    id: int = 0
+
+    def to_message(self, cmd_id: int) -> dict[str, Any]:
+        return {"type": "auto_exposure", "id": cmd_id}
+
+
+@dataclass(frozen=True)
+class AutoWhiteBalanceCmd:
+    id: int = 0
+
+    def to_message(self, cmd_id: int) -> dict[str, Any]:
+        return {"type": "auto_white_balance", "id": cmd_id}
 
 
 @dataclass(frozen=True)
@@ -500,6 +543,8 @@ Command = (
     | CloseCmd
     | SetCmd
     | PreviewCmd
+    | AutoExposureCmd
+    | AutoWhiteBalanceCmd
     | StartRecordingCmd
     | StopRecordingCmd
     | PhotoCmd
@@ -531,7 +576,17 @@ def command_from_message(msg: dict[str, Any]) -> Command:
             id=cid,
         )
     if t == "preview":
-        return PreviewCmd(msg["mode"], msg["brightness"], cid)
+        return PreviewCmd(
+            msg["mode"],
+            msg["brightness"],
+            wb_r=msg.get("wb_r", PREVIEW_WB_DEFAULT),
+            wb_b=msg.get("wb_b", PREVIEW_WB_DEFAULT),
+            id=cid,
+        )
+    if t == "auto_exposure":
+        return AutoExposureCmd(cid)
+    if t == "auto_white_balance":
+        return AutoWhiteBalanceCmd(cid)
     if t == "start_recording":
         return StartRecordingCmd(
             msg["folder"],

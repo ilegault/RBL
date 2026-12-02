@@ -739,6 +739,8 @@ def test_fake_open_delay_delays_the_open_reply(capture_child) -> None:
         ["--fake-fatal", "zwoasi.init failed: bad DLL"],
         ["--fake-no-hello"],
         ["--fake-open-delay-s", "1.0"],
+        ["--fake-no-frames"],
+        ["--fake-red-scale", "0.5"],
     ],
 )
 def test_fake_flags_need_the_fake_camera(capture_child, tmp_path: Path, flag: list[str]) -> None:
@@ -751,4 +753,99 @@ def test_fake_flags_need_the_fake_camera(capture_child, tmp_path: Path, flag: li
     assert len(child.raw_stdout_lines) == 0
     stderr_text = "\n".join(child.stderr_lines)
     assert "need --camera fake" in stderr_text
+
+
+def test_auto_exposure_suggests_without_applying(child) -> None:
+    from rbl.hardware.auto_adjust import suggest_exposure_us
+
+    assert child.request({"type": "open", "camera_index": 0})["type"] == "ok"
+    child.wait_for("preview", timeout=10.0)
+
+    rep = child.request({"type": "auto_exposure"})
+    assert rep["type"] == "ok"
+    assert rep["exposure_us"] == 5000
+
+    x = np.arange(1920, dtype=np.int64)
+    y = np.arange(1080, dtype=np.int64).reshape(-1, 1)
+    frame0 = (((x + 3 * y) % 4096) << 4).astype(np.uint16)
+    assert rep["exposure_us"] == suggest_exposure_us(frame0, 16, 20000, 32, 2_000_000_000)
+
+    set_rep = child.request({"type": "set", "keep_one_in_n": 1})
+    assert set_rep["type"] == "ok"
+    assert set_rep["settings"]["exposure_us"] == 20000
+
+
+def test_auto_white_balance_reads_the_frames_colour(capture_child) -> None:
+    child: CaptureChild = capture_child(extra_args=["--fake-red-scale", "0.5"])
+    child.wait_for("hello", timeout=10.0)
+    assert child.request({"type": "open", "camera_index": 0})["type"] == "ok"
+    child.wait_for("preview", timeout=10.0)
+
+    rep = child.request({"type": "auto_white_balance"})
+    assert rep["type"] == "ok"
+    assert abs(rep["wb_r"] - 2.0) <= 0.05
+    assert abs(rep["wb_b"] - 1.0) <= 0.05
+
+
+def test_auto_commands_refuse_before_open_and_before_a_frame(capture_child) -> None:
+    child_unopened: CaptureChild = capture_child()
+    child_unopened.wait_for("hello", timeout=10.0)
+    for cmd_type in ("auto_exposure", "auto_white_balance"):
+        rep = child_unopened.request({"type": cmd_type})
+        assert rep["type"] == "error"
+        assert rep["code"] == "not_open"
+
+    child_no_frames: CaptureChild = capture_child(extra_args=["--fake-no-frames"])
+    child_no_frames.wait_for("hello", timeout=10.0)
+    assert child_no_frames.request({"type": "open", "camera_index": 0})["type"] == "ok"
+    for cmd_type in ("auto_exposure", "auto_white_balance"):
+        rep = child_no_frames.request({"type": cmd_type})
+        assert rep["type"] == "error"
+        assert rep["code"] == "no_frame"
+
+
+def test_preview_white_balance_tints_only_the_preview(child, tmp_path: Path) -> None:
+    _open(child)
+
+    def _mean_rb(preview_msg: dict[str, Any]) -> tuple[float, float]:
+        jpg = base64.b64decode(preview_msg["jpeg_b64"])
+        bgr = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+        assert bgr is not None
+        return float(bgr[..., 2].mean()), float(bgr[..., 0].mean())
+
+    def _next_preview_after() -> dict[str, Any]:
+        with child._lock:
+            seen = sum(1 for m in child.all_messages if m.get("type") == "preview")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with child._lock:
+                previews = [m for m in child.all_messages if m.get("type") == "preview"]
+            if len(previews) > seen:
+                return previews[-1]
+            time.sleep(0.05)
+        raise TimeoutError("no new preview arrived")
+
+    rep_tint = child.request(
+        {"type": "preview", "mode": "linear", "brightness": 1.0, "wb_r": 4.0, "wb_b": 0.25}
+    )
+    assert rep_tint["type"] == "ok"
+    tinted = _next_preview_after()
+    r_tinted, b_tinted = _mean_rb(tinted)
+    assert r_tinted >= 2.0 * b_tinted
+
+    rep_neutral = child.request(
+        {"type": "preview", "mode": "linear", "brightness": 1.0, "wb_r": 1.0, "wb_b": 1.0}
+    )
+    assert rep_neutral["type"] == "ok"
+    neutral = _next_preview_after()
+    r_neut, b_neut = _mean_rb(neutral)
+    assert 0.8 <= (r_neut / b_neut) <= 1.25
+
+    assert _start(child, tmp_path)["type"] == "ok"
+    time.sleep(1.5)
+    stop = child.request({"type": "stop_recording"})
+    assert stop["type"] == "ok"
+    _, frames, _ = read_ser(tmp_path / "zwo" / "segment_000.ser")
+    assert len(frames) > 0
+    _check_frames(frames)
 
