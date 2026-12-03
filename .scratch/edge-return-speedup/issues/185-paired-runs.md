@@ -1,6 +1,6 @@
 # 185: Paired runs: A with C and B with D at the same time, alone or from the queue
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
