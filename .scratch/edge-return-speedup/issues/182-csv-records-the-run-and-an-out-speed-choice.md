@@ -1,6 +1,6 @@
 # 182: The edge-return CSV records how each run was taken, and the out speed becomes a choice
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -25,11 +25,11 @@ Glossary terms: **Out speed**, **Edge bracket**, **Step creep** (`CONTEXT.md`, S
 
 ## Acceptance criteria
 
-- [ ] Test `test_out_speed_runs_the_move_out_but_not_hm` in `tests/test_edge_return_routine.py` (`SimGalil`, real routine): with approach speed 58 and `out_speed=1800`, the last `set_speed` for the axis before every `("move_relative", ("A", 2000))` call is 1800, and the last one before every `("home", ("A",))` call is 58.
-- [ ] Test `test_readings_carry_a_step_bracket_and_a_cycle_time` in `tests/test_edge_return_routine.py` (`SimGalil` with `trip_at=-3, release_at=6`, an injected `clock` returning fixed datetimes in turn): each reading has `edge_lo_counts == 5`, `edge_hi_counts == 6`, and `ended_at` equal to the clock value for that cycle.
-- [ ] Test `test_edge_return_csv_records_how_the_run_was_taken` in `tests/test_edge_return_writer.py`: writing two readings (with brackets and `ended_at` set) for axis D with `out_speed_cps=1800, out_counts=2000, creep_mode="step", paired_axis="", run_end_reason="completed"` gives a header equal to the 16 names in order and rows whose last eight fields are exactly `5,6,1800,2000,step,,2026-12-04T09:00:00,completed` (and the second reading's values). Also rewrite test_edge_return_csv_rows and test_edge_return_csv_has_stop_and_edge_columns in place, same names, for the 16-column header, keeping at least as many asserts each; readings built without brackets or times give blank `edge_lo_counts`, `edge_hi_counts` and `cycle_end_time` cells.
-- [ ] Test `test_out_speed_choice_reaches_the_worker_and_the_csv` in `tests/test_edge_return_tab.py` (fake worker): with `cbo_edge_out_speed` at index 0, the worker is built with `out_speed=1800`, the console has `out at 1800 cps`, and the CSV's `out_speed_cps` column is `1800` on every row; with index 1 and approach speed 40, the worker gets `out_speed=None` and the CSV says `40`. A failed run's CSV has the failure message in `run_end_reason`; a successful one has `completed`.
-- [ ] (no test: CI's full suite) No test is deleted. Every existing test in `tests/test_edge_return_routine.py` and `tests/test_edge_return_tab.py` passes unchanged except that `_fake_worker`'s `Fake.__init__` accepts and records the new keyword arguments.
+- [x] Test `test_out_speed_runs_the_move_out_but_not_hm` in `tests/test_edge_return_routine.py` (`SimGalil`, real routine): with approach speed 58 and `out_speed=1800`, the last `set_speed` for the axis before every `("move_relative", ("A", 2000))` call is 1800, and the last one before every `("home", ("A",))` call is 58.
+- [x] Test `test_readings_carry_a_step_bracket_and_a_cycle_time` in `tests/test_edge_return_routine.py` (`SimGalil` with `trip_at=-3, release_at=6`, an injected `clock` returning fixed datetimes in turn): each reading has `edge_lo_counts == 5`, `edge_hi_counts == 6`, and `ended_at` equal to the clock value for that cycle.
+- [x] Test `test_edge_return_csv_records_how_the_run_was_taken` in `tests/test_edge_return_writer.py`: writing two readings (with brackets and `ended_at` set) for axis D with `out_speed_cps=1800, out_counts=2000, creep_mode="step", paired_axis="", run_end_reason="completed"` gives a header equal to the 16 names in order and rows whose last eight fields are exactly `5,6,1800,2000,step,,2026-12-04T09:00:00,completed` (and the second reading's values). Also rewrite test_edge_return_csv_rows and test_edge_return_csv_has_stop_and_edge_columns in place, same names, for the 16-column header, keeping at least as many asserts each; readings built without brackets or times give blank `edge_lo_counts`, `edge_hi_counts` and `cycle_end_time` cells.
+- [x] Test `test_out_speed_choice_reaches_the_worker_and_the_csv` in `tests/test_edge_return_tab.py` (fake worker): with `cbo_edge_out_speed` at index 0, the worker is built with `out_speed=1800`, the console has `out at 1800 cps`, and the CSV's `out_speed_cps` column is `1800` on every row; with index 1 and approach speed 40, the worker gets `out_speed=None` and the CSV says `40`. A failed run's CSV has the failure message in `run_end_reason`; a successful one has `completed`.
+- [x] (no test: CI's full suite) No test is deleted. Every existing test in `tests/test_edge_return_routine.py` and `tests/test_edge_return_tab.py` passes unchanged except that `_fake_worker`'s `Fake.__init__` accepts and records the new keyword arguments.
 
 **What tests may fake:** the edge-return worker in tab tests (real `done` signature); the clock. `SimGalil`, the routine, the writer and the tab are real; CSVs go to `tmp_path`.
 
@@ -47,3 +47,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-03: Implemented out-speed selection (`1800 cps` pre-home speed or `Approach speed`), step-mode edge brackets (`edge_lo_counts`, `edge_hi_counts`), per-cycle `ended_at` timestamps, and the 16-column edge-return CSV across `edge_return.py`, `galil_workers.py`, `edge_return_writer.py`, and `motor_tab.py`. Covered by `test_out_speed_runs_the_move_out_but_not_hm`, `test_readings_carry_a_step_bracket_and_a_cycle_time` (`tests/test_edge_return_routine.py`), `test_edge_return_csv_records_how_the_run_was_taken`, `test_edge_return_csv_rows`, `test_edge_return_csv_has_stop_and_edge_columns` (`tests/test_edge_return_writer.py`), and `test_out_speed_choice_reaches_the_worker_and_the_csv` (`tests/test_edge_return_tab.py`).

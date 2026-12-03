@@ -29,6 +29,14 @@ CSV_COLUMNS = [
     "stop_delta_from_first_counts",
     "edge_counts",
     "edge_delta_from_first_counts",
+    "edge_lo_counts",
+    "edge_hi_counts",
+    "out_speed_cps",
+    "out_counts",
+    "creep_mode",
+    "paired_axis",
+    "cycle_end_time",
+    "run_end_reason",
 ]
 
 
@@ -37,6 +45,12 @@ def write_edge_return_csv(
     runs: list[tuple[int, list[EdgeReturnReading]]],
     directory: Path | None = None,
     now: datetime | None = None,
+    *,
+    out_speed_cps: int | None = None,
+    out_counts: int | None = None,
+    creep_mode: str = "step",
+    paired_axis: str = "",
+    run_end_reason: str = "",
 ) -> Path:
     """Write one row per reading; `runs` is [(pass_speed_cps, [EdgeReturnReading, ...]), ...]."""
     directory = Path(paths.HOMING_DIR if directory is None else directory)
@@ -44,6 +58,8 @@ def write_edge_return_csv(
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"edge_return_{axis_letter}_{now:%Y%m%d_%H%M%S}.csv"
     slit = SC.AXIS_NAMES[axis_letter]
+    out_speed_cell = "" if out_speed_cps is None else out_speed_cps
+    out_counts_cell = "" if out_counts is None else out_counts
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(CSV_COLUMNS)
@@ -52,6 +68,11 @@ def write_edge_return_csv(
                 continue
             first = readings[0]
             for i, reading in enumerate(readings):
+                ended_at = (
+                    ""
+                    if reading.ended_at is None
+                    else reading.ended_at.isoformat(timespec="seconds")
+                )
                 w.writerow([
                     axis_letter,
                     slit,
@@ -61,5 +82,13 @@ def write_edge_return_csv(
                     reading.stop_counts - first.stop_counts,
                     reading.edge_counts,
                     reading.edge_counts - first.edge_counts,
+                    "" if reading.edge_lo_counts is None else reading.edge_lo_counts,
+                    "" if reading.edge_hi_counts is None else reading.edge_hi_counts,
+                    out_speed_cell,
+                    out_counts_cell,
+                    creep_mode,
+                    paired_axis,
+                    ended_at,
+                    run_end_reason,
                 ])
     return path

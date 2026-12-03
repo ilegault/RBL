@@ -18,7 +18,8 @@ SCOPE
 Pure math on plain integers.  No Galil, no Qt.  The thresholds live in
 rbl/config/hardware_config.py (LOST_STEP_GROUP_COUNTS, LOST_STEP_TOLERANCE_COUNTS).
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from math import sqrt
 
 from rbl.config import hardware_config as SC
@@ -39,6 +40,9 @@ class EdgeReturnReading:
     """One cycle of the edge-return test: where HM stopped and where the switch released."""
     stop_counts: int
     edge_counts: int
+    edge_lo_counts: int | None = field(default=None, compare=False)
+    edge_hi_counts: int | None = field(default=None, compare=False)
+    ended_at: datetime | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
