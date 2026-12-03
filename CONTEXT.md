@@ -469,9 +469,20 @@ home passes whose stop positions agree, followed by defining zero at the second 
 **Stop position** — the commanded position, at rest, where a home pass's `HM` stopped. It
 is where homing puts zero, and the edge-return test records it every cycle.
 
-**Release edge** — the commanded position where the home switch first reads clear when the
-axis is stepped out one count at a time from the stop position, reading the switch at rest
-after every step. Only the edge-return test measures it; homing does not use it.
+**Release edge** — the position where the home switch first reads clear as the axis moves
+out from the stop position, found by a step creep or a sweep creep. Only the edge-return
+test measures it; homing does not use it.
+
+**Step creep** — finding the release edge by stepping out one count at a time from the stop
+position and reading the home switch at rest after every step.
+
+**Sweep creep** — finding the release edge by moving out continuously at the approach speed
+and reading the home switch, together with how far the axis has stepped, while it moves.
+Faster than a step creep; its readings are not taken at rest.
+
+**Edge bracket** — the pair of positions that the release edge lies between: the last one
+seen with the home switch tripped and the first seen clear. A step creep's bracket is one
+count wide; a sweep creep's is as wide as the axis moved between two readings.
 
 **At rest** — an axis whose last move is completely finished: the controller has
 sent every step pulse of the move to the motor and none is still on its way. Planning
@@ -479,9 +490,12 @@ a move can finish before its last pulses go out, so "the move is done" is not ye
 rest. Every switch reading taken during homing, an edge-return test or a switch map is
 taken at rest.
 
-**Approach speed** — the speed the edge-return test moves out and runs `HM` at, set in the
+**Approach speed** — the speed the edge-return test runs `HM` and sweeps out at, set in the
 Approach speed box (2 to 2000 cps, default 900). Homing does not use it; homing always runs
 at the homing speed.
+
+**Out speed** — the speed of the edge-return test's move out before each `HM`: either the
+pre-home move's 1800 cps, or the approach speed. Chosen per run and recorded with it.
 
 **Reverse limit** — the switch that stops an axis moving further in, toward zero and
 beam centre. It is not the home switch, although on these slits both trip at the same
@@ -499,11 +513,20 @@ from wherever the controller happened to start, not a distance from beam centre.
 controller still counts it, so the commanded position moves on and the jaw does
 not. A stalled stepper loses steps in whole groups of four full steps.
 
-**Edge-return test** — a measurement of homing repeatability: move an axis out, run `HM`
-at the approach speed, record the stop position, step out to the release edge and record
-it, without redefining zero, and repeat. How each column spreads, and whether it jumps in
-lost-step-sized groups, separates switch jitter from lost steps; comparing the two columns
-shows whether the one-count steps out are themselves losing steps.
+**Edge-return test** — a measurement of homing repeatability: move an axis out at the out
+speed, run `HM` at the approach speed, record the stop position, creep out to the release
+edge and record its edge bracket, without redefining zero, and repeat. How each column
+spreads, and whether it jumps in lost-step-sized groups, separates switch jitter from lost
+steps; comparing the two columns shows whether the creep out is itself losing steps. The
+test reports what it measured; it does not judge a run good or bad.
+
+**Paired run** — an edge-return test on two axes at once whose jaws cannot meet: A with C
+(X+ with Y+) or B with D (X- with Y-). Never two jaws of the same pair of slits. Each axis's
+record names the axis it ran alongside.
+
+**Edge-return queue** — a list of edge-return runs the operator builds, each with its own
+axis or paired run and settings, run one after another. An axis that stops a run for safety
+is left out of the rest of the queue.
 
 **Switch map** — a measurement of where an axis's switches change state: step the
 axis slowly in through the home switch and the reverse limit, then back out, reading

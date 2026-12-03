@@ -480,35 +480,33 @@ someone else's bug fix smuggled into it cannot be reviewed.
 <!-- ACTIVE-PLAN:START -->
 ## Active implementation plan
 
-_Written by the planning model on 2026-12-02 22:16. Implement this. If something in it is wrong, say so before changing course._
+_Written by the planning model on 2026-12-03 07:05. Implement this. If something in it is wrong, say so before changing course._
 
-# Capture Process heartbeat silence (181) first, then the rest of the ZWO bench follow-ups
+# Edge-return test speed-up (182–186), for the developer's bench session
 
 This is a pointer, not the work.
 
-## 0. capture-hello-on-ci 181 (first)
-
-- **Ticket:** `.scratch/capture-hello-on-ci/issues/181-only-listening-time-counts-as-heartbeat-silence.md`
-- **Binding ADRs:** `docs/adr/0008-zwo-camera-owned-by-a-capture-process.md` (decision 5), `docs/adr/0001-tests-first-and-no-muted-failures.md`
-- **Glossary:** `CONTEXT.md` — **Heartbeat**, **Heartbeat silence** (new, under Camera)
+- **Spec:** `.scratch/edge-return-speedup/spec.md`
+- **Tickets:** `.scratch/edge-return-speedup/issues/182`–`186`
+- **Binding ADRs:** `docs/adr/0011-edge-return-out-speed-sweep-and-paired-runs.md` (new; amends ADR 0010 decision 6), `docs/adr/0010-slits-homed-with-hm-as-nec-specifies.md`, `docs/adr/0001-tests-first-and-no-muted-failures.md`
+- **Glossary:** `CONTEXT.md`, Slit motion — new: **Out speed**, **Step creep**, **Sweep creep**, **Edge bracket**, **Paired run**, **Edge-return queue**; changed: **Release edge**, **Approach speed**, **Edge-return test**
 - **Tracker conventions:** `docs/agents/issue-tracker.md`
-- **Why first:** PR 245's first CI run failed because a paused Capture Process counted the pause as heartbeat silence and ended itself, with heartbeats already waiting. Like the hello flake that 152 fixed, it can fail CI on unrelated PRs.
+
+**Next:** 182 (no blockers). It fixes the CSV layout every later ticket writes into, so it goes first.
+
+Dependency graph (a straight chain, most useful first, so a partial landing is still usable):
+182 → 183 → 184 → 185 → 186 (bench — ready-for-developer, Runner: developer, not for agents).
 
 Requirements an implementer would quietly treat as preferences:
-- `counted_silence_s` is a pure module-level function in `src/rbl/capture/process.py`, outside the class and the loop, so the counting rule is tested without a process or a clock.
-- The 10 s heartbeat limit and the 1 s heartbeat interval do not change. No test-only override raises the heartbeat limit.
-- The new tests drive a real `CaptureProcess` on a thread with an injected clock; they never set its private fields.
+- The new `EdgeReturnReading` fields are `compare=False`; existing reading comparisons must not change.
+- `EdgeReturnRoutine` defaults stay today's behaviour (out at the approach speed, Step creep); only the tab's defaults change (1800 cps out, Sweep).
+- `parse_sweep_sample` is a pure module-level function in `galil_driver.py`, and a sweep sample is one `MG _HMx, _TDx, _BGx` query, so switch state and step count come from the same reply.
+- `SimGalil`'s in-flight sweep model is opt-in (`sweep_counts_per_sample`, default 0); with the default nothing in the sim changes.
+- The queue's rules (`row_label`, `axes_to_run`) are pure functions in `src/rbl/services/edge_return_queue.py`.
+- Paired runs: only `AC` and `BD`, from `SC.EDGE_RETURN_PAIRS`; no new lock beyond `GalilController.cmd`'s.
+- The app reports; it never writes a pass/fail or lost-step verdict to the CSV. Safety stops stay.
 
-## 1. zwo-bench-followups
+Deliberately not done: any change to homing, Auto-Home or the two-pass 4-count agreement; faster polling of the Step creep; jumping across the stop-to-edge gap; opposing-jaw pairs; saving the queue between sessions.
 
-- **Spec:** `.scratch/zwo-bench-followups/spec.md` (binding: ADR 0008, ADR 0001)
-- **Tickets:** `.scratch/zwo-bench-followups/issues/158`–`166`
-- **Next there:** 162 (heads 162 → 163 → 164 → 165); 161 has no blockers. 158, 159 and 160 are done.
-- Dependency graph: 162 → 163 → 164 (also blocked by 159, done) → 165 (also blocked by 160, done); 161 independent; 166 bench — ready-for-developer, Runner: developer, not for agents (blocked by 158–165).
-- 181 also edits `capture_config.py`, `EXPECTED` in `tests/test_capture_config.py` and `process.py`, as 162, 163 and 164 do, in different places. Whichever lands second merges `origin/master` first.
-- Requirements: SER `LittleEndian` stays 0; slider mappings and auto-adjust maths are pure functions; the Capture Process only suggests and the application applies through `set_zwo_settings` / `set_zwo_preview`; the `--fake-no-frames` and `--fake-red-scale` seams are required; white balance is Preview only.
-
-Deliberately not done: changing either heartbeat number; ticket 153 (hello before OpenCV), a design question for the developer; ADR 0008's text.
-
-Still open elsewhere: 180 (slit-homing-hm bench, developer; 175–179 are done), 174 (cup-status-fix bench, developer), 153 (capture-hello-on-ci, ready-for-developer).
+Still open elsewhere: 166 (zwo-bench-followups bench, developer), 180 (slit-homing-hm bench, developer), 174 (cup-status-fix bench, developer), 153 (capture-hello-on-ci, ready-for-developer).
 <!-- ACTIVE-PLAN:END -->

@@ -1,6 +1,6 @@
 # ADR 0010 - Slits are homed with HM, as NEC specifies
 
-- **Status:** Accepted
+- **Status:** Accepted; decision 6 amended by ADR 0011 (edge-return out speed, sweep creep, paired runs)
 - **Date:** 2026-11-23
 - **Supersedes:** ADR 0009 (slits homed on the release edge)
 
