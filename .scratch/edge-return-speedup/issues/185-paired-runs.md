@@ -1,6 +1,6 @@
 # 185: Paired runs: A with C and B with D at the same time, alone or from the queue
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -25,11 +25,11 @@ Glossary term: **Paired run** (`CONTEXT.md`, Slit motion).
 
 ## Acceptance criteria
 
-- [ ] Test `test_only_non_opposing_pairs_are_offered` in `tests/test_edge_return_tab.py`: the data of `cbo_edge_axis`'s items is exactly `A, B, C, D, AC, BD` in that order, and `SC.EDGE_RETURN_PAIRS == ("AC", "BD")`.
-- [ ] Test `test_a_paired_run_starts_both_axes_with_the_same_settings` in `tests/test_edge_return_tab.py` (fake worker that finishes only when the test tells it to): choosing `A+C` and clicking Run builds two workers, for A and C, with identical speed, `out_speed`, `creep_mode`, cycles and out-counts, both started before either reports done; while they run, `tab.axes["A"]` and `tab.axes["C"]` have motion controls disabled and `btn_auto_home_seq` is disabled.
-- [ ] Test `test_paired_csvs_name_each_other` in `tests/test_edge_return_tab.py`: after both workers of an A+C run report success, there is one CSV for A whose `paired_axis` column is `C` on every row and one for C whose column is `A`.
-- [ ] Test `test_one_failed_axis_does_not_stop_its_partner` in `tests/test_edge_return_tab.py`: in a B+D run, B reports failure first; D's worker is not cancelled, the button still reads `Cancel edge-return test` until D reports done, and then both CSVs exist, B's with its message in `run_end_reason` and D's with `completed`. A following queue row for `BD` builds a worker only for D, and D's CSV has a blank `paired_axis`.
-- [ ] Test `test_cancel_cancels_both_axes_of_a_pair` in `tests/test_edge_return_tab.py`: clicking the button during an A+C run calls `cancel` on both workers.
+- [x] Test `test_only_non_opposing_pairs_are_offered` in `tests/test_edge_return_tab.py`: the data of `cbo_edge_axis`'s items is exactly `A, B, C, D, AC, BD` in that order, and `SC.EDGE_RETURN_PAIRS == ("AC", "BD")`.
+- [x] Test `test_a_paired_run_starts_both_axes_with_the_same_settings` in `tests/test_edge_return_tab.py` (fake worker that finishes only when the test tells it to): choosing `A+C` and clicking Run builds two workers, for A and C, with identical speed, `out_speed`, `creep_mode`, cycles and out-counts, both started before either reports done; while they run, `tab.axes["A"]` and `tab.axes["C"]` have motion controls disabled and `btn_auto_home_seq` is disabled.
+- [x] Test `test_paired_csvs_name_each_other` in `tests/test_edge_return_tab.py`: after both workers of an A+C run report success, there is one CSV for A whose `paired_axis` column is `C` on every row and one for C whose column is `A`.
+- [x] Test `test_one_failed_axis_does_not_stop_its_partner` in `tests/test_edge_return_tab.py`: in a B+D run, B reports failure first; D's worker is not cancelled, the button still reads `Cancel edge-return test` until D reports done, and then both CSVs exist, B's with its message in `run_end_reason` and D's with `completed`. A following queue row for `BD` builds a worker only for D, and D's CSV has a blank `paired_axis`.
+- [x] Test `test_cancel_cancels_both_axes_of_a_pair` in `tests/test_edge_return_tab.py`: clicking the button during an A+C run calls `cancel` on both workers.
 
 **What tests may fake:** the edge-return worker (real `done` signature; the fake reports done when the test says so). The tab, its widgets, `edge_return_queue` and the CSV writer are real; CSVs go to `tmp_path`.
 
@@ -47,3 +47,9 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+Summary (2026-12-03):
+- Added `EDGE_RETURN_PAIRS = ("AC", "BD")` in `src/rbl/config/hardware_config.py`.
+- Updated `MotorTab` (`src/rbl/gui/motor_tab.py`) to offer `A+C — X+ with Y+` and `B+D — X- with Y-` in `cbo_edge_axis`, track running edge-return workers per axis in `self._edge_workers`, start both axes of a pair with identical settings, write each axis's CSV with `paired_axis` naming its partner (or blank when running solo after a partner failed in a queue), keep the partner running if one axis fails, and cancel all active workers on Cancel.
+- Tests in `tests/test_edge_return_tab.py`: `test_only_non_opposing_pairs_are_offered`, `test_a_paired_run_starts_both_axes_with_the_same_settings`, `test_paired_csvs_name_each_other`, `test_one_failed_axis_does_not_stop_its_partner`, `test_cancel_cancels_both_axes_of_a_pair`.
+- Bench verification of paired runs and the queue remains covered by ticket 186.

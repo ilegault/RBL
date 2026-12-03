@@ -114,6 +114,10 @@ HOME_START_BACKOFF_TRIES = 3
 # to the switch, read _RP without redefining zero, and repeat. 2000 counts ≈ 3.2 mm.
 EDGE_RETURN_DEFAULT_CYCLES = 10
 EDGE_RETURN_DEFAULT_OUT_COUNTS = 2000
+# Only non-opposing pairs may run in parallel: X and Y jaws sit in separate
+# planes so a failed switch cannot drive one jaw into its partner, and each
+# pair puts one axis on each half of the stepper driver (A/B and C/D).
+EDGE_RETURN_PAIRS = ("AC", "BD")
 
 # Release-edge homing / edge-return test parameters:
 # ADR 0009 (amended 2026-11-20): default approach speed (cps)
