@@ -1,6 +1,6 @@
 # 184: An edge-return queue the operator builds row by row and runs in order
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -28,11 +28,11 @@ Glossary term: **Edge-return queue** (`CONTEXT.md`, Slit motion).
 
 ## Acceptance criteria
 
-- [ ] Test `test_axes_to_run_leaves_out_failed_axes` in `tests/test_edge_return_queue.py` (new file, pure): `axes_to_run` of a `"B"` row with `{"B"}` is `""`, with `set()` is `"B"`; and of an `"AC"` row with `{"C"}` is `"A"`. `row_label` of a B row at 58 cps, out 1800, sweep, 10 cycles, 2000 counts is exactly `B — X- · 58 cps · out 1800 cps · sweep · 10 cycles · 2000 cts`, and with `out_speed=None` contains `out at approach`.
-- [ ] Test `test_queue_runs_rows_in_order_with_their_own_settings` in `tests/test_edge_return_tab.py` (fake worker): three rows added with different axis/speed/out/creep settings run in order; the fake worker is built three times with exactly each row's axis, speed, `out_speed`, `creep_mode`, cycles and out-counts; three CSVs are written to `tmp_path`, each with its row's `out_speed_cps` and `creep_mode`; the console has the three `# Queue row i/3:` lines in order and `# Queue finished: 3 ran, 0 skipped`.
-- [ ] Test `test_queue_rows_can_be_reordered_removed_and_cleared` in `tests/test_edge_return_tab.py`: after adding rows for A, B, C, moving C up once, then removing the selected row, the list widget's texts equal `row_label` of the remaining rows in the new order and `tab._edge_queue` matches; Clear leaves both empty.
-- [ ] Test `test_a_failed_axis_is_skipped_for_the_rest_of_the_queue` in `tests/test_edge_return_tab.py` (fake worker): rows B, D, B where the first B run fails: the D row runs, the second B row does not build a worker, the console has `# Queue row 3/3 skipped: axis B stopped earlier`, and the failed run's CSV has its message in `run_end_reason`.
-- [ ] Test `test_cancel_stops_the_queue_after_the_current_run` in `tests/test_edge_return_tab.py` (fake worker that does not finish on `start`): clicking `btn_edge_queue_run` again during row 1 calls the worker's `cancel`; when that worker then reports done, no further worker is built, the console has `# Queue cancelled:`, and the queue's buttons and the axis's motion controls are enabled again.
+- [x] Test `test_axes_to_run_leaves_out_failed_axes` in `tests/test_edge_return_queue.py` (new file, pure): `axes_to_run` of a `"B"` row with `{"B"}` is `""`, with `set()` is `"B"`; and of an `"AC"` row with `{"C"}` is `"A"`. `row_label` of a B row at 58 cps, out 1800, sweep, 10 cycles, 2000 counts is exactly `B — X- · 58 cps · out 1800 cps · sweep · 10 cycles · 2000 cts`, and with `out_speed=None` contains `out at approach`.
+- [x] Test `test_queue_runs_rows_in_order_with_their_own_settings` in `tests/test_edge_return_tab.py` (fake worker): three rows added with different axis/speed/out/creep settings run in order; the fake worker is built three times with exactly each row's axis, speed, `out_speed`, `creep_mode`, cycles and out-counts; three CSVs are written to `tmp_path`, each with its row's `out_speed_cps` and `creep_mode`; the console has the three `# Queue row i/3:` lines in order and `# Queue finished: 3 ran, 0 skipped`.
+- [x] Test `test_queue_rows_can_be_reordered_removed_and_cleared` in `tests/test_edge_return_tab.py`: after adding rows for A, B, C, moving C up once, then removing the selected row, the list widget's texts equal `row_label` of the remaining rows in the new order and `tab._edge_queue` matches; Clear leaves both empty.
+- [x] Test `test_a_failed_axis_is_skipped_for_the_rest_of_the_queue` in `tests/test_edge_return_tab.py` (fake worker): rows B, D, B where the first B run fails: the D row runs, the second B row does not build a worker, the console has `# Queue row 3/3 skipped: axis B stopped earlier`, and the failed run's CSV has its message in `run_end_reason`.
+- [x] Test `test_cancel_stops_the_queue_after_the_current_run` in `tests/test_edge_return_tab.py` (fake worker that does not finish on `start`): clicking `btn_edge_queue_run` again during row 1 calls the worker's `cancel`; when that worker then reports done, no further worker is built, the console has `# Queue cancelled:`, and the queue's buttons and the axis's motion controls are enabled again.
 
 **What tests may fake:** the edge-return worker. `edge_return_queue`, the tab, its widgets and the CSV writer are real; CSVs go to `tmp_path`.
 
@@ -50,3 +50,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-03:** Implemented `src/rbl/services/edge_return_queue.py` (`EdgeReturnQueueRow`, `row_label`, `axes_to_run`) and the queue list, controls, runner, and failed-axis/cancel handling in `MotorTab` (`src/rbl/gui/motor_tab.py`). Covered by `test_axes_to_run_leaves_out_failed_axes` (`tests/test_edge_return_queue.py`) and the four queue tests in `tests/test_edge_return_tab.py`. Local gates (`ruff`, `check_tests_first.py`, `type_gate.py`, and 12 selected test files = 269 tests) passed. Bench verification of the queue on the real Galil is tracked in ticket 186.
