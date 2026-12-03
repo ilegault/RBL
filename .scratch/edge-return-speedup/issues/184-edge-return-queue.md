@@ -1,6 +1,6 @@
 # 184: An edge-return queue the operator builds row by row and runs in order
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
