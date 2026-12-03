@@ -25,6 +25,7 @@ class SimSlit:
         slip_on_jog: dict[int, int] | None = None,
         slip_on_home: dict[int, int] | None = None,
         pulse_lag_calls: int = 0,
+        sweep_counts_per_sample: int = 0,
     ):
         self.phys = start_at
         self.offset = 0
@@ -38,8 +39,10 @@ class SimSlit:
         self.slip_on_jog = dict(slip_on_jog) if slip_on_jog is not None else {}
         self.slip_on_home = dict(slip_on_home) if slip_on_home is not None else {}
         self.pulse_lag_calls = pulse_lag_calls
+        self.sweep_counts_per_sample = sweep_counts_per_sample
         self.pending_delta = 0
         self._lag_remaining = 0
+        self._sweep_remaining = 0
 
         self.home_tripped = self.phys <= self.trip_at
         self.reverse_tripped = self.phys <= self.reverse_trip_at
@@ -108,6 +111,12 @@ class SimGalil:
         self.calls: list[tuple[str, tuple]] = []
 
     def _record(self, name: str, *args) -> None:
+        if name not in ("sample_home_sweep", "stop"):
+            for s in self.slits.values():
+                if s._sweep_remaining:
+                    rem = s._sweep_remaining
+                    s._sweep_remaining = 0
+                    s._apply_delta(rem)
         for s in self.slits.values():
             if s.pending_delta:
                 if s._lag_remaining > 0:
@@ -115,6 +124,16 @@ class SimGalil:
                 else:
                     s._apply_pending()
         self.calls.append((name, args))
+
+    def sample_home_sweep(self, axis: str) -> tuple[bool, int, bool]:
+        self._record("sample_home_sweep", axis)
+        s = self.slits[axis]
+        if s._sweep_remaining > 0 and s.sweep_counts_per_sample > 0:
+            step = min(s.sweep_counts_per_sample, s._sweep_remaining)
+            for _ in range(step):
+                s._step_by(1)
+            s._sweep_remaining -= step
+        return (s.home_tripped, s.phys + s.offset, s._sweep_remaining > 0)
 
     def get_switch_states(self, axis: str) -> dict:
         self._record("get_switch_states", axis)
@@ -148,6 +167,7 @@ class SimGalil:
 
     def stop(self, axis: str) -> None:
         self._record("stop", axis)
+        self.slits[axis]._sweep_remaining = 0
 
     def define_zero(self, axis: str) -> None:
         self._record("define_zero", axis)
@@ -185,6 +205,9 @@ class SimGalil:
             raise GalilError("BG", "22 Begin not possible due to limit switch", 22)
         if delta_counts == 0:
             s.stop_code = 1
+            return
+        if delta_counts > 0 and s.sweep_counts_per_sample > 0:
+            s._sweep_remaining = delta_counts
             return
         if s.pulse_lag_calls > 0:
             s.pending_delta = delta_counts

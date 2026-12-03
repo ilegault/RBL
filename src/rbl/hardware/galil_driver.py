@@ -22,6 +22,21 @@ class GalilError(RuntimeError):
         self.code    = code
 
 
+def parse_sweep_sample(reply: str) -> tuple[bool, int, bool]:
+    """Parse an `MG _HMx, _TDx, _BGx` reply into (home_tripped, step_count, moving)."""
+    from rbl.config import hardware_config as SC
+
+    parts = reply.split()
+    if len(parts) != 3:
+        raise ValueError(f"Expected 3 values in sweep sample reply, got {reply!r}")
+    try:
+        hm_val, td_val, bg_val = (float(p) for p in parts)
+    except ValueError as exc:
+        raise ValueError(f"Invalid sweep sample reply {reply!r}") from exc
+    home_tripped = hm_val < 0.5 if SC.HOME_SWITCH_TRIPPED_IS_LOW else hm_val > 0.5
+    return (home_tripped, int(round(td_val)), bg_val > 0.5)
+
+
 class GalilController:
     """Raw TCP socket interface to a Galil DMC controller.
 
@@ -179,6 +194,10 @@ class GalilController:
             "reverse_switch": tripped("_LR", SC.LIMIT_SWITCH_TRIPPED_IS_LOW),
             "home_switch":    tripped("_HM", SC.HOME_SWITCH_TRIPPED_IS_LOW),
         }
+
+    def sample_home_sweep(self, axis: str) -> tuple[bool, int, bool]:
+        """Read home switch, step count, and motion state in one controller query."""
+        return parse_sweep_sample(self.cmd(f"MG _HM{axis}, _TD{axis}, _BG{axis}"))
 
     def is_motor_off(self, axis: str) -> bool:
         """Returns True if the axis is de-energised (MO state, _MO=1)."""

@@ -211,6 +211,25 @@ class TestReads:
         assert sw["forward_switch"] is True
         assert sw["reverse_switch"] is False
 
+    def test_parse_sweep_sample_reads_switch_steps_and_motion(self, monkeypatch):
+        from rbl.hardware.galil_driver import parse_sweep_sample
+
+        assert SC.HOME_SWITCH_TRIPPED_IS_LOW is True
+        assert parse_sweep_sample(" 0.0000 -1185.0000 1.0000") == (True, -1185, True)
+        assert parse_sweep_sample(" 1.0000 6.0000 0.0000") == (False, 6, False)
+
+        monkeypatch.setattr(SC, "HOME_SWITCH_TRIPPED_IS_LOW", False)
+        assert parse_sweep_sample(" 1.0000 -1185.0000 1.0000") == (True, -1185, True)
+        assert parse_sweep_sample(" 0.0000 6.0000 0.0000") == (False, 6, False)
+        monkeypatch.setattr(SC, "HOME_SWITCH_TRIPPED_IS_LOW", True)
+
+        with pytest.raises(ValueError, match="0.0000 -1185.0000"):
+            parse_sweep_sample("0.0000 -1185.0000")
+
+        g = make_galil({"MG _HMC, _TDC, _BGC": " 0.0000 -1185.0000 1.0000"})
+        assert g.sample_home_sweep("C") == (True, -1185, True)
+        assert g.sock.sent == ["MG _HMC, _TDC, _BGC"]
+
 
 
 # ── Motion command builders (exact wire format) ──────────────────────────────

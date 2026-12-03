@@ -325,3 +325,66 @@ def test_readings_carry_a_step_bracket_and_a_cycle_time():
     assert readings[1].edge_lo_counts == 5
     assert readings[1].edge_hi_counts == 6
     assert readings[1].ended_at == datetime(2026, 12, 4, 9, 0, 20)
+
+
+def test_sweep_brackets_the_release_edge():
+    sim = SimGalil(
+        trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=3
+    )
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 900, cycles=3, out_counts=2000, creep_mode="sweep"
+    ).run()
+    assert ok is True, msg
+    assert msg == "A: 3 edge returns at 900 cps, sweep"
+    assert len(readings) == 3
+    for r in readings:
+        assert r.edge_lo_counts is not None
+        assert r.edge_hi_counts is not None
+        assert r.edge_lo_counts < 6 <= r.edge_hi_counts
+        assert r.edge_hi_counts - r.edge_lo_counts <= 3
+        assert r.edge_counts == r.edge_hi_counts
+    assert ("move_relative", ("A", 1)) not in sim.calls
+
+
+def test_sweep_fails_when_the_switch_never_releases():
+    sim = SimGalil(
+        trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=50
+    )
+    cycles_done = 0
+
+    def on_progress(text: str) -> None:
+        nonlocal cycles_done
+        if "stop at" in text and "edge at" in text:
+            cycles_done += 1
+            if cycles_done == 1:
+                sim.slits["A"].release_at = 1000
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 900, cycles=3, out_counts=2000,
+        progress=on_progress, creep_mode="sweep",
+    ).run()
+    assert ok is False
+    assert msg == "A: home switch did not release within 400 counts — check the sensor"
+    assert len(readings) == 1
+    assert sim.slits["A"].zeroed_at == []
+    assert not any(
+        name in ("define_zero", "define_encoder_zero") for name, _ in sim.calls
+    )
+
+
+def test_sweep_cancel_stops_the_axis():
+    sim = SimGalil(
+        trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=3
+    )
+    sweep_move = ("move_relative", ("A", 400))
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 900, cycles=2, out_counts=2000,
+        cancelled=lambda: sweep_move in sim.calls,
+        creep_mode="sweep",
+    ).run()
+    assert ok is False
+    assert msg == "A: cancelled while sweeping off the home switch"
+    assert readings == []
+    move_idx = sim.calls.index(sweep_move)
+    assert ("stop", ("A",)) in sim.calls[move_idx + 1:]
