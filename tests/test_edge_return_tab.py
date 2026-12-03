@@ -440,3 +440,180 @@ def test_cancel_stops_the_queue_after_the_current_run(tab, monkeypatch):
     assert tab.btn_edge_queue_remove.isEnabled()
     assert tab.btn_edge_queue_clear.isEnabled()
     assert tab.axes["A"].btn_move.isEnabled()
+
+
+def _deferred_fake_worker():
+    """Fake EdgeReturnWorker that starts on start() and finishes only when told."""
+    made = []
+
+    class DeferredFake:
+        def __init__(
+            self, galil, axis, speed, cycles, out_counts,
+            parent=None, out_speed=None, creep_mode="step",
+        ):
+            self.galil = galil
+            self.axis = axis
+            self.speed = speed
+            self.out_speed = out_speed
+            self.creep_mode = creep_mode
+            self.cycles = cycles
+            self.out_counts = out_counts
+            self.callbacks = []
+            self.progress = MagicMock()
+            self.cancelled = False
+            self.started = False
+            self.running = False
+            made.append(self)
+
+            class _Sig:
+                def connect(_s, fn):
+                    self.callbacks.append(fn)
+            self.done = _Sig()
+
+        def cancel(self):
+            self.cancelled = True
+
+        def isRunning(self):
+            return self.running
+
+        def start(self):
+            self.started = True
+            self.running = True
+
+        def finish(self, ok, msg, readings):
+            self.running = False
+            for fn in self.callbacks:
+                fn(ok, msg, readings)
+
+    return DeferredFake, made
+
+
+def test_only_non_opposing_pairs_are_offered(tab):
+    from rbl.config import hardware_config as SC
+
+    assert SC.EDGE_RETURN_PAIRS == ("AC", "BD")
+    items = [
+        tab.cbo_edge_axis.itemData(i)
+        for i in range(tab.cbo_edge_axis.count())
+    ]
+    assert items == ["A", "B", "C", "D", "AC", "BD"]
+
+
+def test_a_paired_run_starts_both_axes_with_the_same_settings(tab, monkeypatch):
+    fake, made = _deferred_fake_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    idx = tab.cbo_edge_axis.findData("AC")
+    assert idx >= 0
+    tab.cbo_edge_axis.setCurrentIndex(idx)
+    tab.spn_approach_speed.setValue(58)
+    tab.cbo_edge_out_speed.setCurrentIndex(0)
+    tab.cbo_edge_creep.setCurrentIndex(0)
+    tab.spn_edge_cycles.setValue(4)
+    tab.spn_edge_out.setValue(1500)
+
+    tab.btn_edge_run.click()
+
+    assert len(made) == 2
+    assert [w.axis for w in made] == ["A", "C"]
+    assert all(w.started for w in made)
+    assert made[0].speed == made[1].speed == 58
+    assert made[0].out_speed == made[1].out_speed == 1800
+    assert made[0].creep_mode == made[1].creep_mode == "sweep"
+    assert made[0].cycles == made[1].cycles == 4
+    assert made[0].out_counts == made[1].out_counts == 1500
+    assert not tab.axes["A"].btn_move.isEnabled()
+    assert not tab.axes["C"].btn_move.isEnabled()
+    assert not tab.btn_auto_home_seq.isEnabled()
+
+    made[0].finish(True, "ok", _readings(1000, 1001))
+    assert tab.axes["A"].btn_move.isEnabled()
+    assert not tab.axes["C"].btn_move.isEnabled()
+
+    made[1].finish(True, "ok", _readings(2000, 2001))
+    assert tab.axes["C"].btn_move.isEnabled()
+    assert tab.btn_auto_home_seq.isEnabled()
+
+
+def test_paired_csvs_name_each_other(tab, monkeypatch, tmp_path):
+    fake, made = _deferred_fake_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    tab.cbo_edge_axis.setCurrentIndex(tab.cbo_edge_axis.findData("AC"))
+    tab.btn_edge_run.click()
+    assert len(made) == 2
+
+    made[0].finish(True, "ok", _readings(1000, 1001))
+    made[1].finish(True, "ok", _readings(2000, 2001))
+
+    a_files = sorted(tmp_path.glob("edge_return_A_*.csv"))
+    c_files = sorted(tmp_path.glob("edge_return_C_*.csv"))
+    assert len(a_files) == 1
+    assert len(c_files) == 1
+    with open(a_files[0], newline="", encoding="utf-8") as f:
+        a_rows = list(csv.DictReader(f))
+    with open(c_files[0], newline="", encoding="utf-8") as f:
+        c_rows = list(csv.DictReader(f))
+    assert [r["paired_axis"] for r in a_rows] == ["C", "C"]
+    assert [r["paired_axis"] for r in c_rows] == ["A", "A"]
+
+
+def test_one_failed_axis_does_not_stop_its_partner(tab, monkeypatch, tmp_path):
+    fake, made = _deferred_fake_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    tab.cbo_edge_axis.setCurrentIndex(tab.cbo_edge_axis.findData("BD"))
+    tab.btn_edge_run.click()
+    assert [w.axis for w in made] == ["B", "D"]
+    w_b, w_d = made[0], made[1]
+
+    fail_msg = "B: home switch did not release within 400 counts — check the sensor"
+    w_b.finish(False, fail_msg, _readings(1000, 1001))
+    assert w_d.cancelled is False
+    assert tab.btn_edge_run.text() == "Cancel edge-return test"
+
+    w_d.finish(True, "ok", _readings(2000, 2001))
+    assert tab.btn_edge_run.text() == "Run edge-return test"
+
+    b_csv = sorted(tmp_path.glob("edge_return_B_*.csv"))[-1]
+    d_csv = sorted(tmp_path.glob("edge_return_D_*.csv"))[-1]
+    with open(b_csv, newline="", encoding="utf-8") as f:
+        b_rows = list(csv.DictReader(f))
+    with open(d_csv, newline="", encoding="utf-8") as f:
+        d_rows = list(csv.DictReader(f))
+    assert [r["run_end_reason"] for r in b_rows] == [fail_msg, fail_msg]
+    assert [r["run_end_reason"] for r in d_rows] == ["completed", "completed"]
+
+    # Now queue two BD rows: row 1 fails on B, row 2 must run only D with blank paired_axis.
+    tab.cbo_edge_axis.setCurrentIndex(tab.cbo_edge_axis.findData("BD"))
+    tab.btn_edge_queue_add.click()
+    tab.btn_edge_queue_add.click()
+    tab.btn_edge_queue_run.click()
+
+    assert [w.axis for w in made[2:4]] == ["B", "D"]
+    made[2].finish(False, fail_msg, _readings(1000, 1001))
+    assert made[3].cancelled is False
+    made[3].finish(True, "ok", _readings(2000, 2001))
+
+    # Row 2 starts only D
+    assert len(made) == 5
+    assert made[4].axis == "D"
+    made[4].finish(True, "ok", _readings(3000, 3001))
+
+    d_csv_solo = sorted(tmp_path.glob("edge_return_D_*.csv"))[-1]
+    with open(d_csv_solo, newline="", encoding="utf-8") as f:
+        d_solo_rows = list(csv.DictReader(f))
+    assert [r["paired_axis"] for r in d_solo_rows] == ["", ""]
+
+
+def test_cancel_cancels_both_axes_of_a_pair(tab, monkeypatch):
+    fake, made = _deferred_fake_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    tab.cbo_edge_axis.setCurrentIndex(tab.cbo_edge_axis.findData("AC"))
+    tab.btn_edge_run.click()
+    assert len(made) == 2
+
+    tab.btn_edge_run.click()
+    assert made[0].cancelled is True
+    assert made[1].cancelled is True
