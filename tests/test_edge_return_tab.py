@@ -36,6 +36,7 @@ def _fake_worker(results):
             parent=None, out_speed=None, creep_mode="step",
         ):
             self.axis, self.speed, self.out_speed = axis, speed, out_speed
+            self.cycles, self.out_counts = cycles, out_counts
             self.creep_mode = creep_mode
             self.index = len(made)
             made.append(self)
@@ -258,3 +259,184 @@ def test_creep_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_path)
     with open(new_csv, newline="", encoding="utf-8") as f:
         rows2 = list(csv.DictReader(f))
     assert [r["creep_mode"] for r in rows2] == ["step", "step"]
+
+
+def test_queue_runs_rows_in_order_with_their_own_settings(tab, monkeypatch, tmp_path):
+    from rbl.services.edge_return_queue import row_label
+
+    fake, made = _fake_worker([
+        (True, "ok", _readings(1000, 1001)),
+        (True, "ok", _readings(2000, 2001)),
+        (True, "ok", _readings(3000, 3001)),
+    ])
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    # Row 1: A, 58 cps, out 1800, sweep, 4 cycles, 1500 counts
+    _choose_axis(tab, "A")
+    tab.spn_approach_speed.setValue(58)
+    tab.cbo_edge_out_speed.setCurrentIndex(0)
+    tab.cbo_edge_creep.setCurrentIndex(0)
+    tab.spn_edge_cycles.setValue(4)
+    tab.spn_edge_out.setValue(1500)
+    tab.btn_edge_queue_add.click()
+
+    # Row 2: B, 500 cps, out at approach (None), step, 6 cycles, 2000 counts
+    _choose_axis(tab, "B")
+    tab.spn_approach_speed.setValue(500)
+    tab.cbo_edge_out_speed.setCurrentIndex(1)
+    tab.cbo_edge_creep.setCurrentIndex(1)
+    tab.spn_edge_cycles.setValue(6)
+    tab.spn_edge_out.setValue(2000)
+    tab.btn_edge_queue_add.click()
+
+    # Row 3: C, 900 cps, out 1800, sweep, 8 cycles, 2500 counts
+    _choose_axis(tab, "C")
+    tab.spn_approach_speed.setValue(900)
+    tab.cbo_edge_out_speed.setCurrentIndex(0)
+    tab.cbo_edge_creep.setCurrentIndex(0)
+    tab.spn_edge_cycles.setValue(8)
+    tab.spn_edge_out.setValue(2500)
+    tab.btn_edge_queue_add.click()
+
+    expected_labels = [row_label(r) for r in tab.edge_queue]
+    tab.btn_edge_queue_run.click()
+
+    assert [(w.axis, w.speed, w.out_speed, w.creep_mode, w.cycles, w.out_counts) for w in made] == [
+        ("A", 58, 1800, "sweep", 4, 1500),
+        ("B", 500, None, "step", 6, 2000),
+        ("C", 900, 1800, "sweep", 8, 2500),
+    ]
+
+    for axis, expected_out, expected_creep in [
+        ("A", "1800", "sweep"),
+        ("B", "500", "step"),
+        ("C", "1800", "sweep"),
+    ]:
+        files = sorted(tmp_path.glob(f"edge_return_{axis}_*.csv"))
+        assert len(files) == 1
+        with open(files[0], newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        assert [r["out_speed_cps"] for r in rows] == [expected_out, expected_out]
+        assert [r["creep_mode"] for r in rows] == [expected_creep, expected_creep]
+
+    console_text = _console(tab)
+    lines = console_text.splitlines()
+    row_indices = [
+        next(
+            i for i, line in enumerate(lines)
+            if f"# Queue row {n}/3: {expected_labels[n - 1]}" in line
+        )
+        for n in (1, 2, 3)
+    ]
+    assert row_indices == sorted(row_indices)
+    assert "# Queue finished: 3 ran, 0 skipped" in console_text
+
+
+def test_queue_rows_can_be_reordered_removed_and_cleared(tab):
+    from rbl.services.edge_return_queue import row_label
+
+    for letter in ("A", "B", "C"):
+        _choose_axis(tab, letter)
+        tab.btn_edge_queue_add.click()
+
+    # Select C (index 2) and move it up once -> A, C, B (C now at index 1)
+    tab.lst_edge_queue.setCurrentRow(2)
+    tab.btn_edge_queue_up.click()
+    assert [r.axes for r in tab.edge_queue] == ["A", "C", "B"]
+    assert tab.lst_edge_queue.currentRow() == 1
+
+    # Remove the selected row (C) -> A, B
+    tab.btn_edge_queue_remove.click()
+    assert [r.axes for r in tab.edge_queue] == ["A", "B"]
+    assert [
+        tab.lst_edge_queue.item(i).text() for i in range(tab.lst_edge_queue.count())
+    ] == [row_label(r) for r in tab.edge_queue]
+
+    tab.btn_edge_queue_clear.click()
+    assert tab.edge_queue == []
+    assert tab.lst_edge_queue.count() == 0
+
+
+def test_a_failed_axis_is_skipped_for_the_rest_of_the_queue(tab, monkeypatch, tmp_path):
+    fail_msg = "B: home switch did not release within 400 counts — check the sensor"
+    fake, made = _fake_worker([
+        (False, fail_msg, _readings(1000, 1001)),
+        (True, "ok", _readings(2000, 2001)),
+    ])
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    for letter in ("B", "D", "B"):
+        _choose_axis(tab, letter)
+        tab.btn_edge_queue_add.click()
+
+    tab.btn_edge_queue_run.click()
+
+    assert [w.axis for w in made] == ["B", "D"]
+    assert "# Queue row 3/3 skipped: axis B stopped earlier" in _console(tab)
+    assert "# Queue finished: 2 ran, 1 skipped" in _console(tab)
+
+    b_csv = sorted(tmp_path.glob("edge_return_B_*.csv"))[-1]
+    with open(b_csv, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["run_end_reason"] for r in rows] == [fail_msg, fail_msg]
+
+
+def test_cancel_stops_the_queue_after_the_current_run(tab, monkeypatch):
+    made = []
+
+    class DeferredFake:
+        def __init__(
+            self, galil, axis, speed, cycles, out_counts,
+            parent=None, out_speed=None, creep_mode="step",
+        ):
+            self.axis = axis
+            self.callbacks = []
+            self.progress = MagicMock()
+            self.cancelled = False
+            made.append(self)
+
+            class _Sig:
+                def connect(_s, fn):
+                    self.callbacks.append(fn)
+            self.done = _Sig()
+
+        def cancel(self):
+            self.cancelled = True
+
+        def isRunning(self):
+            return False
+
+        def start(self):
+            pass
+
+        def finish(self, ok, msg, readings):
+            for fn in self.callbacks:
+                fn(ok, msg, readings)
+
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", DeferredFake)
+
+    for letter in ("A", "B"):
+        _choose_axis(tab, letter)
+        tab.btn_edge_queue_add.click()
+
+    tab.btn_edge_queue_run.click()
+    assert len(made) == 1
+    assert tab.btn_edge_queue_run.text() == "Cancel queue"
+    assert not tab.axes["A"].btn_move.isEnabled()
+    assert not tab.btn_edge_queue_add.isEnabled()
+
+    # Click Cancel queue during row 1
+    tab.btn_edge_queue_run.click()
+    assert made[0].cancelled is True
+
+    # Row 1 finishes
+    made[0].finish(False, "A: cancelled", _readings(1000, 1001))
+    assert len(made) == 1
+    assert "# Queue cancelled:" in _console(tab)
+    assert tab.btn_edge_queue_run.text() == "Run queue"
+    assert tab.btn_edge_queue_add.isEnabled()
+    assert tab.btn_edge_queue_up.isEnabled()
+    assert tab.btn_edge_queue_down.isEnabled()
+    assert tab.btn_edge_queue_remove.isEnabled()
+    assert tab.btn_edge_queue_clear.isEnabled()
+    assert tab.axes["A"].btn_move.isEnabled()

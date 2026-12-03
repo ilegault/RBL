@@ -35,7 +35,9 @@ measurement, not a homing. It refuses to start unless the Galil is connected
 and nothing is homing, and while it runs it locks that axis's motion controls,
 the auto-home button and the Approach speed box. One CSV for the whole run is
 written at the end, even after a failure or cancel, when at least two readings
-were collected.
+were collected.  An operator can also build a queue of runs with different
+axes, speeds, and creep modes to execute in order; any axis that hits a safety
+stop is skipped in later rows of that queue run.
 
 Any homing run locks its axis's jog/move/zero controls (a second command on a
 homing axis is the thing to prevent) but never its Stop, its Home button —
@@ -61,6 +63,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -81,6 +84,11 @@ from rbl.hardware.galil_workers import (
     SwitchMapWorker,
 )
 from rbl.hardware.switch_map import SwitchMapRow
+from rbl.services.edge_return_queue import (
+    EdgeReturnQueueRow,
+    axes_to_run,
+    row_label,
+)
 from rbl.services.edge_return_writer import write_edge_return_csv
 from rbl.services.switch_map_writer import write_switch_map_csv
 
@@ -783,7 +791,9 @@ class MotorTab(QWidget):
             panel = AxisControls(
                 axis, lambda: self.galil, self._log_line, beamline, self,
                 busy_fn=lambda: (
-                    self._edge_worker is not None or self._switch_worker is not None
+                    self._edge_worker is not None
+                    or self._edge_queue_running
+                    or self._switch_worker is not None
                 ),
             )
             panel.homing_state_changed.connect(self._update_approach_speed_enabled)
@@ -966,14 +976,55 @@ class MotorTab(QWidget):
             theme.status_label(theme.NEUTRAL, bold=False) + "font-size: 12px;")
         lay.addWidget(self.lbl_edge_note)
 
-        self._edge_worker = None
+        self.lst_edge_queue = QListWidget()
+        self.lst_edge_queue.setMaximumHeight(110)
+        lay.addWidget(self.lst_edge_queue)
+
+        queue_row = QHBoxLayout()
+        queue_row.setSpacing(6)
+        self.btn_edge_queue_add = QPushButton("Add to queue")
+        self.btn_edge_queue_up = QPushButton("Up")
+        self.btn_edge_queue_down = QPushButton("Down")
+        self.btn_edge_queue_remove = QPushButton("Remove")
+        self.btn_edge_queue_clear = QPushButton("Clear")
+        self.btn_edge_queue_run = QPushButton("Run queue")
+        self.btn_edge_queue_add.clicked.connect(self._on_edge_queue_add)
+        self.btn_edge_queue_up.clicked.connect(self._on_edge_queue_up)
+        self.btn_edge_queue_down.clicked.connect(self._on_edge_queue_down)
+        self.btn_edge_queue_remove.clicked.connect(self._on_edge_queue_remove)
+        self.btn_edge_queue_clear.clicked.connect(self._on_edge_queue_clear)
+        self.btn_edge_queue_run.clicked.connect(self._on_edge_queue_run_clicked)
+        for btn in (
+            self.btn_edge_queue_add,
+            self.btn_edge_queue_up,
+            self.btn_edge_queue_down,
+            self.btn_edge_queue_remove,
+            self.btn_edge_queue_clear,
+        ):
+            queue_row.addWidget(btn)
+        queue_row.addWidget(self.btn_edge_queue_run, stretch=1)
+        lay.addLayout(queue_row)
+
+        self._edge_worker: EdgeReturnWorker | None = None
         self._edge_axis = ""
         self._edge_speed = 0
         self._edge_out_speed = 0
         self._edge_out_counts = 0
         self._edge_creep_mode = "sweep"
         self._edge_locked_axis = ""
+        self._edge_queue: list[EdgeReturnQueueRow] = []
+        self._edge_queue_running = False
+        self._edge_queue_cancelled = False
+        self._edge_queue_index = 0
+        self._edge_queue_failed: set[str] = set()
+        self._edge_queue_ran = 0
+        self._edge_queue_skipped = 0
         return box
+
+    @property
+    def edge_queue(self) -> list[EdgeReturnQueueRow]:
+        """Return a snapshot of the queued edge-return rows in order."""
+        return list(self._edge_queue)
 
     def _set_edge_note(self, text: str, role: str = theme.NEUTRAL):
         self.lbl_edge_note.setText(text)
@@ -983,6 +1034,7 @@ class MotorTab(QWidget):
     def _any_homing_active(self) -> bool:
         return (self._auto_worker_running()
                 or self._edge_worker is not None
+                or self._edge_queue_running
                 or self._switch_worker is not None
                 or any(p.homing_active() for p in self.axes.values()))
 
@@ -1087,6 +1139,58 @@ class MotorTab(QWidget):
         self.btn_switch_run.setText("Run switch map")
         self._set_switch_note(msg, theme.FAULT if not ok else theme.NEUTRAL)
 
+    def _set_edge_settings_enabled(self, enabled: bool):
+        self.cbo_edge_axis.setEnabled(enabled)
+        self.spn_edge_cycles.setEnabled(enabled)
+        self.spn_edge_out.setEnabled(enabled)
+        self.cbo_edge_out_speed.setEnabled(enabled)
+        self.cbo_edge_creep.setEnabled(enabled)
+        if enabled:
+            self._update_approach_speed_enabled()
+        else:
+            self.spn_approach_speed.setEnabled(False)
+
+    def _set_edge_queue_buttons_enabled(self, enabled: bool):
+        self.btn_edge_queue_add.setEnabled(enabled)
+        self.btn_edge_queue_up.setEnabled(enabled)
+        self.btn_edge_queue_down.setEnabled(enabled)
+        self.btn_edge_queue_remove.setEnabled(enabled)
+        self.btn_edge_queue_clear.setEnabled(enabled)
+
+    def _start_edge_return_run(
+        self,
+        axis: str,
+        speed: int,
+        out_speed_choice: int | None,
+        creep_mode: str,
+        cycles: int,
+        out_counts: int,
+    ):
+        out_speed_used = speed if out_speed_choice is None else out_speed_choice
+        self._edge_axis = axis
+        self._edge_speed = speed
+        self._edge_out_speed = out_speed_used
+        self._edge_out_counts = out_counts
+        self._edge_creep_mode = creep_mode
+        self._edge_locked_axis = axis
+        self.axes[axis].set_motion_controls_enabled(False)
+        self.btn_auto_home_seq.setEnabled(False)
+        self._set_edge_settings_enabled(False)
+        self._set_edge_note(f"Edge-return test running on axis {axis}…", theme.WARN)
+        self._log_line(
+            f"# Edge-return test on {axis} at {speed} cps, "
+            f"out at {out_speed_used} cps, {creep_mode} creep"
+        )
+        worker = EdgeReturnWorker(
+            self.galil, axis, speed, cycles, out_counts, self,
+            out_speed=out_speed_choice,
+            creep_mode=creep_mode,
+        )
+        self._edge_worker = worker
+        worker.progress.connect(self._log_line)
+        worker.done.connect(self._on_edge_return_done)
+        worker.start()
+
     def _on_edge_run_clicked(self):
         if self._edge_worker is not None:
             self._edge_worker.cancel()
@@ -1098,37 +1202,132 @@ class MotorTab(QWidget):
         axis = self.cbo_edge_axis.currentData()
         speed = self.beamline.home_approach_speed()
         out_speed_choice = self.cbo_edge_out_speed.currentData()
-        out_speed_used = speed if out_speed_choice is None else out_speed_choice
         out_counts = int(round(self.spn_edge_out.value()))
         creep_mode = self.cbo_edge_creep.currentData()
-        self._edge_axis = axis
-        self._edge_speed = speed
-        self._edge_out_speed = out_speed_used
-        self._edge_out_counts = out_counts
-        self._edge_creep_mode = creep_mode
-        self._edge_locked_axis = axis
-        self.axes[axis].set_motion_controls_enabled(False)
-        self.btn_auto_home_seq.setEnabled(False)
-        self.spn_approach_speed.setEnabled(False)
-        self.cbo_edge_out_speed.setEnabled(False)
-        self.cbo_edge_creep.setEnabled(False)
+        cycles = int(round(self.spn_edge_cycles.value()))
         self.btn_edge_run.setText("Cancel edge-return test")
-        self._set_edge_note(f"Edge-return test running on axis {axis}…", theme.WARN)
+        self.btn_edge_queue_run.setEnabled(False)
+        self._start_edge_return_run(
+            axis, speed, out_speed_choice, creep_mode, cycles, out_counts,
+        )
+
+    def _on_edge_queue_add(self):
+        row = EdgeReturnQueueRow(
+            axes=self.cbo_edge_axis.currentData(),
+            approach_speed=int(round(self.spn_approach_speed.value())),
+            out_speed=self.cbo_edge_out_speed.currentData(),
+            creep_mode=self.cbo_edge_creep.currentData(),
+            cycles=int(round(self.spn_edge_cycles.value())),
+            out_counts=int(round(self.spn_edge_out.value())),
+        )
+        self._edge_queue.append(row)
+        self.lst_edge_queue.addItem(row_label(row))
+        self.lst_edge_queue.setCurrentRow(len(self._edge_queue) - 1)
+
+    def _on_edge_queue_up(self):
+        idx = self.lst_edge_queue.currentRow()
+        if idx <= 0 or idx >= len(self._edge_queue):
+            return
+        self._edge_queue[idx - 1], self._edge_queue[idx] = (
+            self._edge_queue[idx], self._edge_queue[idx - 1]
+        )
+        item = self.lst_edge_queue.takeItem(idx)
+        self.lst_edge_queue.insertItem(idx - 1, item)
+        self.lst_edge_queue.setCurrentRow(idx - 1)
+
+    def _on_edge_queue_down(self):
+        idx = self.lst_edge_queue.currentRow()
+        if idx < 0 or idx >= len(self._edge_queue) - 1:
+            return
+        self._edge_queue[idx + 1], self._edge_queue[idx] = (
+            self._edge_queue[idx], self._edge_queue[idx + 1]
+        )
+        item = self.lst_edge_queue.takeItem(idx)
+        self.lst_edge_queue.insertItem(idx + 1, item)
+        self.lst_edge_queue.setCurrentRow(idx + 1)
+
+    def _on_edge_queue_remove(self):
+        idx = self.lst_edge_queue.currentRow()
+        if idx < 0 or idx >= len(self._edge_queue):
+            return
+        self._edge_queue.pop(idx)
+        self.lst_edge_queue.takeItem(idx)
+
+    def _on_edge_queue_clear(self):
+        self._edge_queue.clear()
+        self.lst_edge_queue.clear()
+
+    def _on_edge_queue_run_clicked(self):
+        if self._edge_queue_running:
+            self._edge_queue_cancelled = True
+            if self._edge_worker is not None:
+                self._edge_worker.cancel()
+            self._set_edge_note("Cancelling queue after the current cycle…", theme.WARN)
+            return
+        if not self.galil.connected or self._any_homing_active() or not self._edge_queue:
+            self._set_edge_note(self._EDGE_NOTE_REFUSED, theme.WARN)
+            return
+        self._edge_queue_running = True
+        self._edge_queue_cancelled = False
+        self._edge_queue_index = 0
+        self._edge_queue_failed = set()
+        self._edge_queue_ran = 0
+        self._edge_queue_skipped = 0
+        self._set_edge_queue_buttons_enabled(False)
+        self.btn_edge_queue_run.setText("Cancel queue")
+        self.btn_edge_run.setEnabled(False)
+        self._set_edge_settings_enabled(False)
+        self.btn_auto_home_seq.setEnabled(False)
+        self._advance_edge_queue()
+
+    def _advance_edge_queue(self):
+        total = len(self._edge_queue)
+        while self._edge_queue_index < total:
+            row_num = self._edge_queue_index + 1
+            row = self._edge_queue[self._edge_queue_index]
+            self._edge_queue_index += 1
+            axes = axes_to_run(row, self._edge_queue_failed)
+            if not axes:
+                self._edge_queue_skipped += 1
+                self._log_line(
+                    f"# Queue row {row_num}/{total} skipped: axis {row.axes} stopped earlier"
+                )
+                continue
+            self._edge_queue_ran += 1
+            self._log_line(f"# Queue row {row_num}/{total}: {row_label(row)}")
+            self._start_edge_return_run(
+                axes[0],
+                row.approach_speed,
+                row.out_speed,
+                row.creep_mode,
+                row.cycles,
+                row.out_counts,
+            )
+            return
+        self._finish_edge_queue(cancelled=False, last_ok=True, last_msg="")
+
+    def _finish_edge_queue(self, cancelled: bool, last_ok: bool, last_msg: str):
+        self._edge_queue_running = False
+        self._edge_worker = None
+        if self._edge_locked_axis:
+            self.axes[self._edge_locked_axis].set_motion_controls_enabled(True)
+            self._edge_locked_axis = ""
+        self._set_edge_queue_buttons_enabled(True)
+        self.btn_edge_queue_run.setText("Run queue")
+        self.btn_edge_run.setEnabled(True)
+        self.btn_edge_run.setText("Run edge-return test")
+        self.btn_auto_home_seq.setEnabled(self.galil.connected)
+        self._set_edge_settings_enabled(True)
+        verb = "cancelled" if cancelled else "finished"
         self._log_line(
-            f"# Edge-return test on {axis} at {speed} cps, "
-            f"out at {out_speed_used} cps, {creep_mode} creep"
+            f"# Queue {verb}: {self._edge_queue_ran} ran, {self._edge_queue_skipped} skipped"
         )
-        worker = EdgeReturnWorker(
-            self.galil, axis, speed,
-            int(round(self.spn_edge_cycles.value())),
-            out_counts, self,
-            out_speed=out_speed_choice,
-            creep_mode=creep_mode,
-        )
-        self._edge_worker = worker
-        worker.progress.connect(self._log_line)
-        worker.done.connect(self._on_edge_return_done)
-        worker.start()
+        if cancelled:
+            self._set_edge_note(last_msg or "Queue cancelled.", theme.WARN)
+        elif not last_ok:
+            self._set_edge_note(last_msg, theme.FAULT)
+        else:
+            self._set_edge_note(self._EDGE_NOTE_STANDING, theme.NEUTRAL)
 
     def _on_edge_return_done(self, ok: bool, msg: str, readings: list):
         readings = list(readings)
@@ -1158,6 +1357,18 @@ class MotorTab(QWidget):
                 run_end_reason="completed" if ok else msg,
             )
             self._log_line(f"# Edge-return CSV: {path}")
+        if self._edge_queue_running:
+            if not ok and not self._edge_queue_cancelled:
+                self._edge_queue_failed.add(self._edge_axis)
+            self._edge_worker = None
+            if self._edge_locked_axis:
+                self.axes[self._edge_locked_axis].set_motion_controls_enabled(True)
+                self._edge_locked_axis = ""
+            if self._edge_queue_cancelled:
+                self._finish_edge_queue(cancelled=True, last_ok=ok, last_msg=msg)
+            else:
+                self._advance_edge_queue()
+            return
         self._finish_edge_return(ok, msg)
 
     def _finish_edge_return(self, ok: bool, msg: str):
@@ -1167,9 +1378,8 @@ class MotorTab(QWidget):
             self.axes[axis].set_motion_controls_enabled(True)
         self._edge_locked_axis = ""
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
-        self._update_approach_speed_enabled()
-        self.cbo_edge_out_speed.setEnabled(True)
-        self.cbo_edge_creep.setEnabled(True)
+        self._set_edge_settings_enabled(True)
+        self.btn_edge_queue_run.setEnabled(True)
         self.btn_edge_run.setText("Run edge-return test")
         self._set_edge_note(msg if not ok else self._EDGE_NOTE_STANDING,
                             theme.FAULT if not ok else theme.NEUTRAL)
@@ -1269,6 +1479,7 @@ class MotorTab(QWidget):
         enabled = (
             not self._auto_homing_locked
             and self._edge_worker is None
+            and not self._edge_queue_running
             and self._switch_worker is None
             and not any(p._homing_in_progress for p in self.axes.values())
         )
@@ -1421,6 +1632,8 @@ class MotorTab(QWidget):
         """
         if self._auto_worker is not None and self._auto_worker.isRunning():
             self._auto_worker.cancel()
+        if self._edge_queue_running:
+            self._edge_queue_cancelled = True
         if self._edge_worker is not None:
             self._edge_worker.cancel()
         if self._switch_worker is not None:
