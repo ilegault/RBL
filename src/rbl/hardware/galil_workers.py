@@ -379,6 +379,80 @@ class AxisHomeRoutine:
             None,
         )
 
+    def sweep_to_release(self, speed: int) -> tuple[bool, str, tuple[int, int] | None]:
+        """Move out continuously at `speed` and sample home + step count in one
+        controller query until the home switch releases. Only the edge-return
+        test calls it.
+        """
+        g, axis = self.galil, self.axis
+        lo = g.get_position(axis)
+        g.set_speed(axis, speed)
+        g.move_relative(axis, SC.HOME_CREEP_MAX_COUNTS)
+
+        deadline = time.time() + 60.0
+        while time.time() < deadline:
+            if self._cancelled():
+                g.stop(axis)
+                return (
+                    False,
+                    f"{axis}: cancelled while sweeping off the home switch",
+                    None,
+                )
+            tripped, step_count, moving = g.sample_home_sweep(axis)
+            if not tripped:
+                hi = step_count
+                g.stop(axis)
+                ok, msg = self.wait_at_rest(timeout=15.0)
+                if not ok:
+                    if msg:
+                        return False, f"{axis}: {msg}", None
+                    if self._cancelled():
+                        return (
+                            False,
+                            f"{axis}: cancelled while sweeping off the home switch",
+                            None,
+                        )
+                    return (
+                        False,
+                        f"{axis}: timeout while sweeping off the home switch",
+                        None,
+                    )
+                return True, "", (lo, hi)
+
+            lo = step_count
+            if not moving:
+                ok, msg = self.wait_at_rest(timeout=15.0)
+                if not ok:
+                    if msg:
+                        return False, f"{axis}: {msg}", None
+                    if self._cancelled():
+                        return (
+                            False,
+                            f"{axis}: cancelled while sweeping off the home switch",
+                            None,
+                        )
+                    return (
+                        False,
+                        f"{axis}: timeout while sweeping off the home switch",
+                        None,
+                    )
+                tripped_at_rest, step_at_rest, _ = g.sample_home_sweep(axis)
+                if not tripped_at_rest:
+                    return True, "", (lo, step_at_rest)
+                return (
+                    False,
+                    f"{axis}: home switch did not release within "
+                    f"{SC.HOME_CREEP_MAX_COUNTS} counts — check the sensor",
+                    None,
+                )
+
+        g.stop(axis)
+        return (
+            False,
+            f"{axis}: timeout while sweeping off the home switch",
+            None,
+        )
+
     def _restore_speeds(self):
         """Put SP back where the rest of the app expects it.
 
@@ -584,13 +658,19 @@ class EdgeReturnRoutine:
         cancelled=None,
         out_speed: int | None = None,
         clock: Callable[[], datetime] = datetime.now,
+        creep_mode: str = "step",
     ):
+        if creep_mode not in ("step", "sweep"):
+            raise ValueError(
+                f"Invalid creep_mode {creep_mode!r}; expected 'step' or 'sweep'"
+            )
         self.galil = galil
         self.axis = axis
         self.approach_speed = approach_speed
         self.cycles = cycles
         self.out_counts = out_counts
         self.out_speed = out_speed
+        self.creep_mode = creep_mode
         self._clock = clock
         self._progress = progress or (lambda _msg: None)
         self._cancelled = cancelled or (lambda: False)
@@ -623,16 +703,25 @@ class EdgeReturnRoutine:
                 if not ok or stop is None:
                     return False, msg, readings
 
-                ok, msg, edge = home.creep_to_release(self.approach_speed)
-                if not ok or edge is None:
-                    return False, msg, readings
+                if self.creep_mode == "sweep":
+                    ok, msg, bracket = home.sweep_to_release(self.approach_speed)
+                    if not ok or bracket is None:
+                        return False, msg, readings
+                    lo, hi = bracket
+                    edge = hi
+                else:
+                    ok, msg, step_edge = home.creep_to_release(self.approach_speed)
+                    if not ok or step_edge is None:
+                        return False, msg, readings
+                    edge = step_edge
+                    lo, hi = edge - 1, edge
 
                 readings.append(
                     EdgeReturnReading(
                         stop,
                         edge,
-                        edge_lo_counts=edge - 1,
-                        edge_hi_counts=edge,
+                        edge_lo_counts=lo,
+                        edge_hi_counts=hi,
                         ended_at=self._clock(),
                     )
                 )
@@ -640,9 +729,10 @@ class EdgeReturnRoutine:
                     f"{axis}: cycle {k}/{self.cycles} — stop at {stop} cts, edge at {edge} cts"
                 )
 
+            suffix = ", sweep" if self.creep_mode == "sweep" else ""
             return (
                 True,
-                f"{axis}: {self.cycles} edge returns at {self.approach_speed} cps",
+                f"{axis}: {self.cycles} edge returns at {self.approach_speed} cps{suffix}",
                 readings,
             )
         except Exception as e:
@@ -666,7 +756,12 @@ class EdgeReturnWorker(QThread):
         out_counts: int = SC.EDGE_RETURN_DEFAULT_OUT_COUNTS,
         parent=None,
         out_speed: int | None = None,
+        creep_mode: str = "step",
     ):
+        if creep_mode not in ("step", "sweep"):
+            raise ValueError(
+                f"Invalid creep_mode {creep_mode!r}; expected 'step' or 'sweep'"
+            )
         super().__init__(parent)
         self.galil = galil
         self.axis = axis
@@ -674,6 +769,7 @@ class EdgeReturnWorker(QThread):
         self.cycles = cycles
         self.out_counts = out_counts
         self.out_speed = out_speed
+        self.creep_mode = creep_mode
         self._cancelled = False
 
     def cancel(self):
@@ -689,6 +785,7 @@ class EdgeReturnWorker(QThread):
             progress=self.progress.emit,
             cancelled=lambda: self._cancelled,
             out_speed=self.out_speed,
+            creep_mode=self.creep_mode,
         )
         ok, msg, readings = routine.run()
         self.done.emit(ok, msg, readings)

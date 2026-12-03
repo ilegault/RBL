@@ -1,6 +1,6 @@
 # 183: Sweep creep: find the release edge in one move out and record its bracket
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -25,11 +25,11 @@ Glossary terms: **Sweep creep**, **Step creep**, **Edge bracket** (`CONTEXT.md`,
 
 ## Acceptance criteria
 
-- [ ] Test `test_parse_sweep_sample_reads_switch_steps_and_motion` in `tests/test_galil_protocol.py`: `parse_sweep_sample` decodes tripped and clear switch values per `SC.HOME_SWITCH_TRIPPED_IS_LOW`, returns the step count as an int (`-1185.0000` → `-1185`) and the moving flag; a two-number reply raises `ValueError`. With the protocol tests' fake socket, `sample_home_sweep("C")` sends exactly `MG _HMC, _TDC, _BGC` once.
-- [ ] Test `test_sweep_brackets_the_release_edge` in `tests/test_edge_return_routine.py` (`SimGalil(trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=3)`, real routine, `creep_mode="sweep"`, 3 cycles): every reading has `edge_lo_counts` < 6 ≤ `edge_hi_counts`, `edge_hi_counts - edge_lo_counts` ≤ 3, `edge_counts == edge_hi_counts`, and no reading came from a `creep_to_release` call (no `("move_relative", ("A", 1))` in `sim.calls`).
-- [ ] Test `test_sweep_fails_when_the_switch_never_releases` in `tests/test_edge_return_routine.py` (`SimGalil` with `release_at` beyond 400 counts out, `sweep_counts_per_sample=50`): the run returns `False` with the exact "did not release within 400 counts — check the sensor" message, no zero is defined, and the readings from earlier cycles are kept.
-- [ ] Test `test_sweep_cancel_stops_the_axis` in `tests/test_edge_return_routine.py`: cancelling during a sweep returns the "cancelled while sweeping off the home switch" message and `("stop", ("A",))` is in `sim.calls` after the sweep's `move_relative`.
-- [ ] Test `test_creep_choice_reaches_the_worker_and_the_csv` in `tests/test_edge_return_tab.py` (fake worker): with `cbo_edge_creep` at index 0 the worker gets `creep_mode="sweep"`, the console start line ends `sweep creep`, and every CSV row's `creep_mode` is `sweep`; at index 1 they are `step`.
+- [x] Test `test_parse_sweep_sample_reads_switch_steps_and_motion` in `tests/test_galil_protocol.py`: `parse_sweep_sample` decodes tripped and clear switch values per `SC.HOME_SWITCH_TRIPPED_IS_LOW`, returns the step count as an int (`-1185.0000` → `-1185`) and the moving flag; a two-number reply raises `ValueError`. With the protocol tests' fake socket, `sample_home_sweep("C")` sends exactly `MG _HMC, _TDC, _BGC` once.
+- [x] Test `test_sweep_brackets_the_release_edge` in `tests/test_edge_return_routine.py` (`SimGalil(trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=3)`, real routine, `creep_mode="sweep"`, 3 cycles): every reading has `edge_lo_counts` < 6 ≤ `edge_hi_counts`, `edge_hi_counts - edge_lo_counts` ≤ 3, `edge_counts == edge_hi_counts`, and no reading came from a `creep_to_release` call (no `("move_relative", ("A", 1))` in `sim.calls`).
+- [x] Test `test_sweep_fails_when_the_switch_never_releases` in `tests/test_edge_return_routine.py` (`SimGalil` with `release_at` beyond 400 counts out, `sweep_counts_per_sample=50`): the run returns `False` with the exact "did not release within 400 counts — check the sensor" message, no zero is defined, and the readings from earlier cycles are kept.
+- [x] Test `test_sweep_cancel_stops_the_axis` in `tests/test_edge_return_routine.py`: cancelling during a sweep returns the "cancelled while sweeping off the home switch" message and `("stop", ("A",))` is in `sim.calls` after the sweep's `move_relative`.
+- [x] Test `test_creep_choice_reaches_the_worker_and_the_csv` in `tests/test_edge_return_tab.py` (fake worker): with `cbo_edge_creep` at index 0 the worker gets `creep_mode="sweep"`, the console start line ends `sweep creep`, and every CSV row's `creep_mode` is `sweep`; at index 1 they are `step`.
 
 **What tests may fake:** the edge-return worker in tab tests; the socket in protocol tests (the existing fake). `parse_sweep_sample`, the routine, `SimGalil` and the writer are real. `time.sleep` is patched out as the routine tests already do.
 
@@ -47,3 +47,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_g
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+2026-12-03: Implemented Sweep creep (`parse_sweep_sample`, `GalilController.sample_home_sweep`, `AxisHomeRoutine.sweep_to_release`, `creep_mode` on `EdgeReturnRoutine`/`EdgeReturnWorker`, `SimSlit.sweep_counts_per_sample` + `SimGalil.sample_home_sweep`, and `MotorTab.cbo_edge_creep`). Covered by `test_parse_sweep_sample_reads_switch_steps_and_motion`, `test_sweep_brackets_the_release_edge`, `test_sweep_fails_when_the_switch_never_releases`, `test_sweep_cancel_stops_the_axis`, and `test_creep_choice_reaches_the_worker_and_the_csv`. Bench verification of sweep brackets on live hardware remains in ticket 186.

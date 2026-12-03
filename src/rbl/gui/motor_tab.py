@@ -922,6 +922,18 @@ class MotorTab(QWidget):
         row.addWidget(QLabel("Out speed"))
         row.addWidget(self.cbo_edge_out_speed)
 
+        self.cbo_edge_creep = NoScrollComboBox()
+        self.cbo_edge_creep.addItem("Sweep", "sweep")
+        self.cbo_edge_creep.addItem("Step (one count at a time)", "step")
+        self.cbo_edge_creep.setCurrentIndex(0)
+        self.cbo_edge_creep.setToolTip(
+            "How the test finds where the home switch releases. Sweep moves out "
+            "continuously and records the two positions the edge lies between; "
+            "Step moves one count at a time and reads at rest."
+        )
+        row.addWidget(QLabel("Creep"))
+        row.addWidget(self.cbo_edge_creep)
+
         approach_tip = (
             "Speed of the edge-return test: each cycle moves out, runs HM and "
             "steps back out to the release edge at this speed. It does not "
@@ -959,6 +971,7 @@ class MotorTab(QWidget):
         self._edge_speed = 0
         self._edge_out_speed = 0
         self._edge_out_counts = 0
+        self._edge_creep_mode = "sweep"
         self._edge_locked_axis = ""
         return box
 
@@ -1087,25 +1100,30 @@ class MotorTab(QWidget):
         out_speed_choice = self.cbo_edge_out_speed.currentData()
         out_speed_used = speed if out_speed_choice is None else out_speed_choice
         out_counts = int(round(self.spn_edge_out.value()))
+        creep_mode = self.cbo_edge_creep.currentData()
         self._edge_axis = axis
         self._edge_speed = speed
         self._edge_out_speed = out_speed_used
         self._edge_out_counts = out_counts
+        self._edge_creep_mode = creep_mode
         self._edge_locked_axis = axis
         self.axes[axis].set_motion_controls_enabled(False)
         self.btn_auto_home_seq.setEnabled(False)
         self.spn_approach_speed.setEnabled(False)
         self.cbo_edge_out_speed.setEnabled(False)
+        self.cbo_edge_creep.setEnabled(False)
         self.btn_edge_run.setText("Cancel edge-return test")
         self._set_edge_note(f"Edge-return test running on axis {axis}…", theme.WARN)
         self._log_line(
-            f"# Edge-return test on {axis} at {speed} cps, out at {out_speed_used} cps"
+            f"# Edge-return test on {axis} at {speed} cps, "
+            f"out at {out_speed_used} cps, {creep_mode} creep"
         )
         worker = EdgeReturnWorker(
             self.galil, axis, speed,
             int(round(self.spn_edge_cycles.value())),
             out_counts, self,
             out_speed=out_speed_choice,
+            creep_mode=creep_mode,
         )
         self._edge_worker = worker
         worker.progress.connect(self._log_line)
@@ -1135,7 +1153,7 @@ class MotorTab(QWidget):
                 [(self._edge_speed, readings)],
                 out_speed_cps=self._edge_out_speed,
                 out_counts=self._edge_out_counts,
-                creep_mode="step",
+                creep_mode=self._edge_creep_mode,
                 paired_axis="",
                 run_end_reason="completed" if ok else msg,
             )
@@ -1151,6 +1169,7 @@ class MotorTab(QWidget):
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
         self._update_approach_speed_enabled()
         self.cbo_edge_out_speed.setEnabled(True)
+        self.cbo_edge_creep.setEnabled(True)
         self.btn_edge_run.setText("Run edge-return test")
         self._set_edge_note(msg if not ok else self._EDGE_NOTE_STANDING,
                             theme.FAULT if not ok else theme.NEUTRAL)

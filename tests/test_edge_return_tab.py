@@ -31,8 +31,12 @@ def _fake_worker(results):
     made = []
 
     class Fake:
-        def __init__(self, galil, axis, speed, cycles, out_counts, parent=None, out_speed=None):
+        def __init__(
+            self, galil, axis, speed, cycles, out_counts,
+            parent=None, out_speed=None, creep_mode="step",
+        ):
             self.axis, self.speed, self.out_speed = axis, speed, out_speed
+            self.creep_mode = creep_mode
             self.index = len(made)
             made.append(self)
             self.callbacks = []
@@ -218,3 +222,39 @@ def test_out_speed_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_p
         rows2 = list(csv.DictReader(f))
     assert [r["out_speed_cps"] for r in rows2] == ["40", "40"]
     assert [r["run_end_reason"] for r in rows2] == [msg, msg]
+
+
+def test_creep_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_path):
+    fake, made = _fake_worker([
+        (True, "ok", _readings(1000, 1001)),
+        (True, "ok", _readings(1000, 1001)),
+    ])
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+    _choose_axis(tab, "B")
+
+    assert tab.cbo_edge_creep.currentIndex() == 0
+    tab.btn_edge_run.click()
+    assert made[0].creep_mode == "sweep"
+    start_lines = [
+        line for line in _console(tab).splitlines()
+        if "# Edge-return test on B" in line
+    ]
+    assert start_lines[-1].endswith("sweep creep")
+    csv_files = sorted(tmp_path.glob("edge_return_B_*.csv"))
+    assert len(csv_files) == 1
+    with open(csv_files[0], newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["creep_mode"] for r in rows] == ["sweep", "sweep"]
+
+    tab.cbo_edge_creep.setCurrentIndex(1)
+    tab.btn_edge_run.click()
+    assert made[1].creep_mode == "step"
+    start_lines2 = [
+        line for line in _console(tab).splitlines()
+        if "# Edge-return test on B" in line
+    ]
+    assert start_lines2[-1].endswith("step creep")
+    new_csv = sorted(tmp_path.glob("edge_return_B_*.csv"))[-1]
+    with open(new_csv, newline="", encoding="utf-8") as f:
+        rows2 = list(csv.DictReader(f))
+    assert [r["creep_mode"] for r in rows2] == ["step", "step"]
