@@ -1,6 +1,6 @@
 # 183: Sweep creep: find the release edge in one move out and record its bracket
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
