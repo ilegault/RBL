@@ -908,6 +908,20 @@ class MotorTab(QWidget):
         row.addWidget(QLabel("Out (counts)"))
         row.addWidget(self.spn_edge_out)
 
+        self.cbo_edge_out_speed = NoScrollComboBox()
+        self.cbo_edge_out_speed.addItem(
+            f"{SC.DEFAULT_SPEED_COUNTS_PER_SEC} cps (pre-home move speed)",
+            SC.DEFAULT_SPEED_COUNTS_PER_SEC,
+        )
+        self.cbo_edge_out_speed.addItem("Approach speed", None)
+        self.cbo_edge_out_speed.setCurrentIndex(0)
+        self.cbo_edge_out_speed.setToolTip(
+            "Speed of the move out before each HM. 1800 cps is what homing's "
+            "pre-home move uses; Approach speed repeats runs taken before December 2026."
+        )
+        row.addWidget(QLabel("Out speed"))
+        row.addWidget(self.cbo_edge_out_speed)
+
         approach_tip = (
             "Speed of the edge-return test: each cycle moves out, runs HM and "
             "steps back out to the release edge at this speed. It does not "
@@ -943,6 +957,8 @@ class MotorTab(QWidget):
         self._edge_worker = None
         self._edge_axis = ""
         self._edge_speed = 0
+        self._edge_out_speed = 0
+        self._edge_out_counts = 0
         self._edge_locked_axis = ""
         return box
 
@@ -1068,19 +1084,29 @@ class MotorTab(QWidget):
             return
         axis = self.cbo_edge_axis.currentData()
         speed = self.beamline.home_approach_speed()
+        out_speed_choice = self.cbo_edge_out_speed.currentData()
+        out_speed_used = speed if out_speed_choice is None else out_speed_choice
+        out_counts = int(round(self.spn_edge_out.value()))
         self._edge_axis = axis
         self._edge_speed = speed
+        self._edge_out_speed = out_speed_used
+        self._edge_out_counts = out_counts
         self._edge_locked_axis = axis
         self.axes[axis].set_motion_controls_enabled(False)
         self.btn_auto_home_seq.setEnabled(False)
         self.spn_approach_speed.setEnabled(False)
+        self.cbo_edge_out_speed.setEnabled(False)
         self.btn_edge_run.setText("Cancel edge-return test")
         self._set_edge_note(f"Edge-return test running on axis {axis}…", theme.WARN)
-        self._log_line(f"# Edge-return test on {axis} at {speed} cps")
+        self._log_line(
+            f"# Edge-return test on {axis} at {speed} cps, out at {out_speed_used} cps"
+        )
         worker = EdgeReturnWorker(
             self.galil, axis, speed,
             int(round(self.spn_edge_cycles.value())),
-            int(round(self.spn_edge_out.value())), self)
+            out_counts, self,
+            out_speed=out_speed_choice,
+        )
         self._edge_worker = worker
         worker.progress.connect(self._log_line)
         worker.done.connect(self._on_edge_return_done)
@@ -1105,7 +1131,14 @@ class MotorTab(QWidget):
             self._log_line("✗ " + msg)
         if len(readings) >= 2:
             path = write_edge_return_csv(
-                self._edge_axis, [(self._edge_speed, readings)])
+                self._edge_axis,
+                [(self._edge_speed, readings)],
+                out_speed_cps=self._edge_out_speed,
+                out_counts=self._edge_out_counts,
+                creep_mode="step",
+                paired_axis="",
+                run_end_reason="completed" if ok else msg,
+            )
             self._log_line(f"# Edge-return CSV: {path}")
         self._finish_edge_return(ok, msg)
 
@@ -1117,6 +1150,7 @@ class MotorTab(QWidget):
         self._edge_locked_axis = ""
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
         self._update_approach_speed_enabled()
+        self.cbo_edge_out_speed.setEnabled(True)
         self.btn_edge_run.setText("Run edge-return test")
         self._set_edge_note(msg if not ok else self._EDGE_NOTE_STANDING,
                             theme.FAULT if not ok else theme.NEUTRAL)

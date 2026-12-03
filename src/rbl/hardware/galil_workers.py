@@ -30,12 +30,14 @@ EDGE-RETURN TEST
 ----------------
 `EdgeReturnRoutine` measures repeatability on one axis at `approach_speed`:
 it runs `pre_home_move` once, then repeats N cycles of moving out `out_counts`
-(+counts) at `approach_speed`, running `HM` (`home_move`) at `approach_speed`
-to record the stop position, and creeping out one count at a time to the
-release edge (`creep_to_release`). It never calls `define_zero` or
-`define_encoder_zero`.
+(+counts) at `out_speed` (defaulting to `approach_speed` when `None`), running
+`HM` (`home_move`) at `approach_speed` to record the stop position, and
+creeping out one count at a time to the release edge (`creep_to_release`). It
+never calls `define_zero` or `define_encoder_zero`.
 """
 import time
+from collections.abc import Callable
+from datetime import datetime
 
 from PySide6.QtCore import QThread, Signal
 
@@ -567,8 +569,8 @@ class EdgeReturnRoutine:
     Not a QThread for the same reasons as `AxisHomeRoutine`: callers can run
     it on a worker thread (`EdgeReturnWorker`) or directly in tests. Never
     calls `define_zero`, `define_zero_multi`, or `define_encoder_zero`. The
-    move out runs at the approach speed being measured, so the axis never leaves
-    the switch slower than it arrived.
+    move out runs at `out_speed` when provided (e.g. 1800 cps, matching
+    `pre_home_move`), or at the approach speed when `None`.
     """
 
     def __init__(
@@ -580,12 +582,16 @@ class EdgeReturnRoutine:
         out_counts: int,
         progress=None,
         cancelled=None,
+        out_speed: int | None = None,
+        clock: Callable[[], datetime] = datetime.now,
     ):
         self.galil = galil
         self.axis = axis
         self.approach_speed = approach_speed
         self.cycles = cycles
         self.out_counts = out_counts
+        self.out_speed = out_speed
+        self._clock = clock
         self._progress = progress or (lambda _msg: None)
         self._cancelled = cancelled or (lambda: False)
 
@@ -594,6 +600,7 @@ class EdgeReturnRoutine:
         g, axis = self.galil, self.axis
         readings: list[EdgeReturnReading] = []
         home = AxisHomeRoutine(g, axis, self._progress, self._cancelled)
+        out_speed = self.approach_speed if self.out_speed is None else self.out_speed
         try:
             ok, msg = home.pre_home_move()
             if not ok:
@@ -607,7 +614,7 @@ class EdgeReturnRoutine:
                         readings,
                     )
 
-                g.set_speed(axis, self.approach_speed)
+                g.set_speed(axis, out_speed)
                 g.move_relative(axis, self.out_counts)
                 if not home.wait_idle(timeout=60.0):
                     return False, f"{axis}: timeout on cycle {k}/{self.cycles}", readings
@@ -620,7 +627,15 @@ class EdgeReturnRoutine:
                 if not ok or edge is None:
                     return False, msg, readings
 
-                readings.append(EdgeReturnReading(stop, edge))
+                readings.append(
+                    EdgeReturnReading(
+                        stop,
+                        edge,
+                        edge_lo_counts=edge - 1,
+                        edge_hi_counts=edge,
+                        ended_at=self._clock(),
+                    )
+                )
                 self._progress(
                     f"{axis}: cycle {k}/{self.cycles} — stop at {stop} cts, edge at {edge} cts"
                 )
@@ -650,6 +665,7 @@ class EdgeReturnWorker(QThread):
         cycles: int = SC.EDGE_RETURN_DEFAULT_CYCLES,
         out_counts: int = SC.EDGE_RETURN_DEFAULT_OUT_COUNTS,
         parent=None,
+        out_speed: int | None = None,
     ):
         super().__init__(parent)
         self.galil = galil
@@ -657,6 +673,7 @@ class EdgeReturnWorker(QThread):
         self.approach_speed = approach_speed
         self.cycles = cycles
         self.out_counts = out_counts
+        self.out_speed = out_speed
         self._cancelled = False
 
     def cancel(self):
@@ -671,6 +688,7 @@ class EdgeReturnWorker(QThread):
             self.out_counts,
             progress=self.progress.emit,
             cancelled=lambda: self._cancelled,
+            out_speed=self.out_speed,
         )
         ok, msg, readings = routine.run()
         self.done.emit(ok, msg, readings)

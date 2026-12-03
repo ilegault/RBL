@@ -10,6 +10,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -269,3 +270,58 @@ def test_edge_return_starts_off_the_switch_and_stops_on_a_bad_stop():
     assert ok is False
     assert msg == AxisHomeRoutine._reverse_msg("A")
     assert len(readings) == 1
+
+
+def test_out_speed_runs_the_move_out_but_not_hm():
+    sim = SimGalil(trip_at=-3, release_at=6, start_at=2000)
+    ok, msg, _ = EdgeReturnRoutine(
+        sim, "A", 58, cycles=2, out_counts=2000, out_speed=1800
+    ).run()
+    assert ok is True, msg
+
+    move_outs = [
+        i for i, call in enumerate(sim.calls)
+        if call == ("move_relative", ("A", 2000))
+    ]
+    assert len(move_outs) == 2
+    for idx in move_outs:
+        earlier_speeds = [
+            args[1]
+            for name, args in sim.calls[:idx]
+            if name == "set_speed" and args[0] == "A"
+        ]
+        assert earlier_speeds
+        assert earlier_speeds[-1] == 1800
+
+    homes = [
+        i for i, call in enumerate(sim.calls)
+        if call == ("home", ("A",))
+    ]
+    assert len(homes) == 2
+    for idx in homes:
+        earlier_speeds = [
+            args[1]
+            for name, args in sim.calls[:idx]
+            if name == "set_speed" and args[0] == "A"
+        ]
+        assert earlier_speeds
+        assert earlier_speeds[-1] == 58
+
+
+def test_readings_carry_a_step_bracket_and_a_cycle_time():
+    sim = SimGalil(trip_at=-3, release_at=6, start_at=2000)
+    times = iter([
+        datetime(2026, 12, 4, 9, 0, 10),
+        datetime(2026, 12, 4, 9, 0, 20),
+    ])
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 58, cycles=2, out_counts=2000, clock=lambda: next(times)
+    ).run()
+    assert ok is True, msg
+    assert len(readings) == 2
+    assert readings[0].edge_lo_counts == 5
+    assert readings[0].edge_hi_counts == 6
+    assert readings[0].ended_at == datetime(2026, 12, 4, 9, 0, 10)
+    assert readings[1].edge_lo_counts == 5
+    assert readings[1].edge_hi_counts == 6
+    assert readings[1].ended_at == datetime(2026, 12, 4, 9, 0, 20)

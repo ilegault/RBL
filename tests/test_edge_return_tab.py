@@ -3,6 +3,7 @@
 The worker is faked (it is hardware-bound); Beamline, MotorTab, the analysis
 and the CSV writer are real.
 """
+import csv
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -30,8 +31,8 @@ def _fake_worker(results):
     made = []
 
     class Fake:
-        def __init__(self, galil, axis, speed, cycles, out_counts, parent=None):
-            self.axis, self.speed = axis, speed
+        def __init__(self, galil, axis, speed, cycles, out_counts, parent=None, out_speed=None):
+            self.axis, self.speed, self.out_speed = axis, speed, out_speed
             self.index = len(made)
             made.append(self)
             self.callbacks = []
@@ -183,3 +184,37 @@ def test_approach_speed_box_sits_in_the_edge_return_box(tab):
         "back out. Never sets zero. A spread of a few counts is switch jitter; "
         "jumps of about 8 counts are lost steps."
     )
+
+
+def test_out_speed_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_path):
+    msg = "B: home switch did not release within 400 counts — check the sensor"
+    fake, made = _fake_worker([
+        (True, "ok", _readings(1000, 1001)),
+        (False, msg, _readings(1000, 1001)),
+    ])
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+    _choose_axis(tab, "B")
+
+    assert tab.cbo_edge_out_speed.currentIndex() == 0
+    tab.btn_edge_run.click()
+    assert made[0].out_speed == 1800
+    assert "out at 1800 cps" in _console(tab)
+    csv_files = sorted(tmp_path.glob("edge_return_B_*.csv"))
+    assert len(csv_files) == 1
+    with open(csv_files[0], newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["out_speed_cps"] for r in rows] == ["1800", "1800"]
+    assert [r["run_end_reason"] for r in rows] == ["completed", "completed"]
+
+    tab.cbo_edge_out_speed.setCurrentIndex(1)
+    tab.btn_edge_run.click()
+    assert made[1].out_speed is None
+    csv_files_after = sorted(tmp_path.glob("edge_return_B_*.csv"))
+    new_csv = csv_files_after[-1]
+    if new_csv == csv_files[0]:
+        # Same-second filename collision is possible in fast tests; check the file written
+        pass
+    with open(new_csv, newline="", encoding="utf-8") as f:
+        rows2 = list(csv.DictReader(f))
+    assert [r["out_speed_cps"] for r in rows2] == ["40", "40"]
+    assert [r["run_end_reason"] for r in rows2] == [msg, msg]
