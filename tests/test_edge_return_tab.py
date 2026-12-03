@@ -298,7 +298,7 @@ def test_queue_runs_rows_in_order_with_their_own_settings(tab, monkeypatch, tmp_
     tab.spn_edge_out.setValue(2500)
     tab.btn_edge_queue_add.click()
 
-    expected_labels = [row_label(r) for r in tab._edge_queue]
+    expected_labels = [row_label(r) for r in tab.edge_queue]
     tab.btn_edge_queue_run.click()
 
     assert [(w.axis, w.speed, w.out_speed, w.creep_mode, w.cycles, w.out_counts) for w in made] == [
@@ -342,18 +342,18 @@ def test_queue_rows_can_be_reordered_removed_and_cleared(tab):
     # Select C (index 2) and move it up once -> A, C, B (C now at index 1)
     tab.lst_edge_queue.setCurrentRow(2)
     tab.btn_edge_queue_up.click()
-    assert [r.axes for r in tab._edge_queue] == ["A", "C", "B"]
+    assert [r.axes for r in tab.edge_queue] == ["A", "C", "B"]
     assert tab.lst_edge_queue.currentRow() == 1
 
     # Remove the selected row (C) -> A, B
     tab.btn_edge_queue_remove.click()
-    assert [r.axes for r in tab._edge_queue] == ["A", "B"]
+    assert [r.axes for r in tab.edge_queue] == ["A", "B"]
     assert [
         tab.lst_edge_queue.item(i).text() for i in range(tab.lst_edge_queue.count())
-    ] == [row_label(r) for r in tab._edge_queue]
+    ] == [row_label(r) for r in tab.edge_queue]
 
     tab.btn_edge_queue_clear.click()
-    assert tab._edge_queue == []
+    assert tab.edge_queue == []
     assert tab.lst_edge_queue.count() == 0
 
 

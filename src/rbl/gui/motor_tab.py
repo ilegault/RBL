@@ -1021,6 +1021,11 @@ class MotorTab(QWidget):
         self._edge_queue_skipped = 0
         return box
 
+    @property
+    def edge_queue(self) -> list[EdgeReturnQueueRow]:
+        """Return a snapshot of the queued edge-return rows in order."""
+        return list(self._edge_queue)
+
     def _set_edge_note(self, text: str, role: str = theme.NEUTRAL):
         self.lbl_edge_note.setText(text)
         self.lbl_edge_note.setStyleSheet(
