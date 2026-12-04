@@ -5,7 +5,7 @@
 #   .venv\Scripts\activate
 #   pyinstaller rbl.spec --clean
 #
-# Output: dist\RBL\RBL.exe  (one-folder distribution)
+# Output: dist\RBL\RBL.exe + dist\RBL\RBL.pkg  (one-folder distribution)
 # Distribute the entire dist\RBL\ folder to the target machine.
 
 import os
@@ -269,11 +269,30 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="RBL",
+    # ---- PYTHON ARCHIVE BESIDE THE EXE, NOT INSIDE IT (Dec 2026) ------------
+    #
+    # append_pkg=False puts the Python archive (all of RBL's code plus the stdlib,
+    # ~14 MB of zlib data) in dist\RBL\RBL.pkg instead of appending it to RBL.exe.
+    #
+    # With it appended, RBL.exe was a 365 KB program dragging a 14 MB blob of
+    # near-random bytes (7.999 bits/byte) behind it -- the shape of a packed
+    # dropper, which is what Defender's ML verdicts score -- and because the blob
+    # held our code, EVERY commit produced a brand-new exe for Defender to judge.
+    # That is why the quarantines looked random from build to build.
+    #
+    # Now RBL.exe is PyInstaller's stock bootloader and is the same bytes from one
+    # build to the next (until PyInstaller itself is upgraded or the version
+    # resource below is switched on), so a build that passed keeps passing and an
+    # IT hash allowlist survives rebuilds. Nothing is hidden: the archive sits in
+    # plain sight beside the exe. scripts\check_build.py (run by build.bat) fails
+    # the build if the archive ever ends up inside the exe again.
+    # Deploy the WHOLE dist\RBL folder: RBL.exe will not start without RBL.pkg.
+    # ------------------------------------------------------------------------
+    append_pkg=False,
     # ---- VERSION RESOURCE: OFF BY DEFAULT, AND THAT IS DELIBERATE ----------
     #
-    # This is the ONLY change in this session that alters the structure of the
-    # .exe itself. Everything else was Python source, which adds no imports,
-    # no DLLs and no new strings, and therefore cannot move an ML score.
+    # (An earlier note here said Python source "cannot move an ML score". That was
+    # wrong while the archive was appended to the exe -- see the block above.)
     #
     # It was added on the reasoning that "unsigned AND anonymous" scores worse
     # than "unsigned but clearly identified". That reasoning is not free: an

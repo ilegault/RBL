@@ -45,6 +45,49 @@ the Microsoft team applied was:
 We arrived at that list independently before finding their issue. It is the
 same list because it is the same problem.
 
+## Dec 2026 finding: what was actually being scored, and the fix
+
+The block came back on 3 Dec 2026 (build 4.6, commit 46a1a61) after earlier
+builds had run. Measuring that `RBL.exe` explained why it seemed random:
+
+| | |
+|---|---|
+| The program itself (PE sections) | 373 KB |
+| Appended after the program | **14,015,664 bytes** |
+| Entropy of the appended bytes | 7.999 bits/byte (indistinguishable from encrypted) |
+
+PyInstaller's default appends its whole Python archive — every line of RBL's
+code plus the standard library, zlib-compressed — to the end of the exe, even
+in a one-folder build. So `RBL.exe` had the exact shape of a packed dropper: a
+small unsigned stub carrying a large opaque payload. Worse, because that payload
+*is our code*, every commit produced a new exe with a new hash for the ML model
+to score from scratch. Some rolls passed, some did not. (The note in `rbl.spec`
+that Python changes "cannot move an ML score" was wrong for this reason.)
+
+**The fix** (`rbl.spec`, `append_pkg=False`): the archive now ships beside the
+exe as `dist\RBL\RBL.pkg`. `RBL.exe` becomes PyInstaller's stock bootloader with
+nothing appended, and it is **the same bytes from one build to the next** until
+PyInstaller itself is upgraded. This is a documented PyInstaller option, not a
+modified bootloader, and it hides nothing — the archive is a plain file in the
+same folder, easier to inspect than before. Consequences:
+
+- A build of `RBL.exe` that passes keeps passing, because later builds produce
+  the same file.
+- A hash allowlist from IT on `RBL.exe` now **survives rebuilds**. Its SHA256 is
+  written into `VERSION.txt` by every build.
+- The folder must always be copied whole: `RBL.exe` will not start without
+  `RBL.pkg`.
+
+**The guard** (`scripts/check_build.py`, run by `build.bat` before deploying):
+the build is refused if `RBL.exe` carries an appended archive again, if
+`RBL.pkg` is missing, or if Defender on the build PC flags anything in
+`dist\RBL`. The build PC's Defender is not the lab PC's (the lab's settings may
+be stricter), so a clean local scan lowers the odds; it is not a promise.
+
+**What still only signing fixes:** an unsigned exe can always be scored
+badly by a future model update. A code-signing certificate, and IT
+allowlisting by publisher, remains the durable answer.
+
 ## The ask, up front
 
 `RBL.exe` is in-house scientific software written and built by this lab. We

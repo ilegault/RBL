@@ -170,6 +170,19 @@ if not exist dist\RBL\VERSION.txt (
     exit /b 1
 )
 
+:: --- Check the build before it goes anywhere near the lab PC ---
+:: RBL.exe must not carry the Python archive (Defender's ML scores that as a
+:: dropper), RBL.pkg must be beside it, and this PC's Defender must find nothing.
+:: Also writes RBL.exe's SHA256 into VERSION.txt for IT allowlisting.
+echo.
+echo Checking the build...
+python scripts\check_build.py dist\RBL
+if !ERRORLEVEL! NEQ 0 (
+    echo.
+    echo BUILD CHECK FAILED - nothing was deployed.
+    exit /b 1
+)
+
 :: --- Re-verify drive is still accessible after the build ---
 if not exist "!USB_DRIVE!\" (
     echo.
