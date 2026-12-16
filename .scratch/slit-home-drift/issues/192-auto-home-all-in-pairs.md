@@ -1,6 +1,6 @@
 # 192: Auto-Home All in pairs
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
