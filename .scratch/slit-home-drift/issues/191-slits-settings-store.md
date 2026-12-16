@@ -1,6 +1,6 @@
 # 191: Slits settings store
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -30,10 +30,10 @@ The store holds these two settings and nothing else. It must not hold, read or c
 
 ## Acceptance criteria
 
-- [ ] Test `test_slit_settings_default_to_paired_and_a_tenth_of_a_mm` in `tests/test_slit_settings_store.py` (new file): with no file, `load_settings(tmp_path / "s.json")` returns `SlitSettings(auto_home_paired=True, rehome_threshold_mm=0.1)` and no warnings.
-- [ ] Test `test_slit_settings_round_trip` in `tests/test_slit_settings_store.py`: saving `SlitSettings(False, 0.25)` returns `True`, and loading it back gives the same value and no warnings.
-- [ ] Test `test_a_bad_slit_setting_falls_back_with_one_warning` in `tests/test_slit_settings_store.py`: a file holding `{"auto_home_paired": "yes", "rehome_threshold_mm": -1}` loads as the defaults with exactly two warnings, keyed `auto_home_paired` and `rehome_threshold_mm`. A file holding `[1, 2]` or invalid JSON loads as the defaults with one warning keyed `"_file"`.
-- [ ] Test `test_slit_settings_store_never_touches_the_real_file` in `tests/test_slit_settings_store.py`: inside a test, `slit_settings_store.STORE_PATH` is under `tmp_path` (the conftest fixture is active).
+- [x] Test `test_slit_settings_default_to_paired_and_a_tenth_of_a_mm` in `tests/test_slit_settings_store.py` (new file): with no file, `load_settings(tmp_path / "s.json")` returns `SlitSettings(auto_home_paired=True, rehome_threshold_mm=0.1)` and no warnings.
+- [x] Test `test_slit_settings_round_trip` in `tests/test_slit_settings_store.py`: saving `SlitSettings(False, 0.25)` returns `True`, and loading it back gives the same value and no warnings.
+- [x] Test `test_a_bad_slit_setting_falls_back_with_one_warning` in `tests/test_slit_settings_store.py`: a file holding `{"auto_home_paired": "yes", "rehome_threshold_mm": -1}` loads as the defaults with exactly two warnings, keyed `auto_home_paired` and `rehome_threshold_mm`. A file holding `[1, 2]` or invalid JSON loads as the defaults with one warning keyed `"_file"`.
+- [x] Test `test_slit_settings_store_never_touches_the_real_file` in `tests/test_slit_settings_store.py`: inside a test, `slit_settings_store.STORE_PATH` is under `tmp_path` (the conftest fixture is active).
 
 **What tests may fake:** nothing beyond `tmp_path`. The store and its files are real.
 
@@ -51,3 +51,15 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16:** Implemented the Slits tab settings store and its test isolation (PR #266):
+  - Added `SLIT_SETTINGS_STORE` (`CONFIG_DIR / "slit_settings.json"`) to `src/rbl/config/paths.py`.
+  - Added `AUTO_HOME_PAIRED_DEFAULT = True` and `REHOME_THRESHOLD_MM_DEFAULT = 0.1` to `src/rbl/config/hardware_config.py` (citing ADR 0012).
+  - Created `src/rbl/config/slit_settings_store.py` with frozen `SlitSettings`, `SettingsLoadWarning`, `validate_settings`, `load_settings`, and atomic `save_settings`.
+  - Added autouse `_never_touch_the_real_slit_settings_store` to `tests/conftest.py`.
+  - Proved all criteria in `tests/test_slit_settings_store.py`:
+    - `test_slit_settings_default_to_paired_and_a_tenth_of_a_mm` proves default loading with no file.
+    - `test_slit_settings_round_trip` proves atomic save and lossless reload.
+    - `test_a_bad_slit_setting_falls_back_with_one_warning` proves field-level fallback/warnings and `"_file"` warnings on non-object or invalid JSON.
+    - `test_slit_settings_store_never_touches_the_real_file` proves the autouse `conftest.py` fixture redirects `STORE_PATH` under `tmp_path`.
+  - Local gates (`ruff check .`, `check_tests_first.py`, `type_gate.py`, `pytest ... tests/test_slit_settings_store.py` — 21 passed) and CI (`lint`, `test (3.14)`) passed.
