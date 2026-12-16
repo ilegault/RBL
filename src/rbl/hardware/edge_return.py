@@ -37,12 +37,13 @@ def is_lost_step_jump(delta_counts: int) -> bool:
 
 @dataclass(frozen=True)
 class EdgeReturnReading:
-    """One cycle of the edge-return test: where HM stopped and where the switch released."""
+    """One cycle of the edge-return test: stop position, stop code, and release edge."""
     stop_counts: int
     edge_counts: int
     edge_lo_counts: int | None = field(default=None, compare=False)
     edge_hi_counts: int | None = field(default=None, compare=False)
     ended_at: datetime | None = field(default=None, compare=False)
+    stop_code: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)

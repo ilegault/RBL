@@ -157,6 +157,13 @@ class GalilController:
         """Why the axis last stopped (MG _SCx). 10 = stopped after HM/FI."""
         return int(round(float(self.cmd(f"MG _SC{axis}"))))
 
+    def get_home_velocity(self, axis: str) -> int:
+        """HM second-stage homing velocity in counts/s (MG _HVx).
+
+        HV is read, never written (ADR 0012 decision 10).
+        """
+        return int(round(float(self.cmd(f"MG _HV{axis}"))))
+
     def is_moving(self, axis: str) -> bool:
         return float(self.cmd(f"MG _BG{axis}")) > 0.5
 

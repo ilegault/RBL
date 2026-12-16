@@ -149,6 +149,11 @@ class TestReads:
         assert g.get_stop_code("B") == 10
         assert "MG _SCB" in g.sock.sent
 
+    def test_get_home_velocity_queries_hv(self):
+        g = make_galil({"MG _HVB": "256.0000"})
+        assert g.get_home_velocity("B") == 256
+        assert g.sock.sent == ["MG _HVB"]
+
     def test_get_step_count_reads_mg_td(self):
         g = make_galil({"MG _TDC": "-125.0000"})
         assert g.get_step_count("C") == -125
