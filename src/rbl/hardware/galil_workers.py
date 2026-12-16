@@ -22,7 +22,11 @@ amended by `docs/adr/0012-slits-homed-once-drift-measured-not-gated.md`):
 
 Homing runs one pass and defines zero at its stop with `DP=0` and `DE=0`:
 because zero is defined at that stop, any steps lost before the home switch
-stopped the axis never reach the zero (ADR 0012). Speed is always restored to
+stopped the axis never reach the zero (ADR 0012). When the axis was already
+zeroed (`zeroed=True`), `AxisHomeRoutine` reads the stop position before
+`define_zero` as `home_drift_counts` and records any warnings (reverse limit
+clear at the stop, or home drift above `STALL_THRESHOLD_COUNTS`) on
+`HomeResult`; warnings never fail a home. Speed is always restored to
 `DEFAULT_SPEED_COUNTS_PER_SEC` (1800 cps) in a `finally` block. `AxisHomeRoutine`
 is that sequence for one axis, and `AutoHomeAllWorker` runs it over all four
 axes on ONE thread so at most one axis is ever in motion and at most one
@@ -39,6 +43,7 @@ never calls `define_zero` or `define_encoder_zero`.
 """
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 
 from PySide6.QtCore import QThread, Signal
@@ -46,6 +51,7 @@ from PySide6.QtCore import QThread, Signal
 from rbl.config import hardware_config as SC
 from rbl.hardware.edge_return import EdgeReturnReading
 from rbl.hardware.galil_driver import GalilController
+from rbl.hardware.stall import is_stall
 from rbl.hardware.switch_map import (
     SwitchMapRow,
     find_switch_edges,
@@ -107,6 +113,20 @@ class GalilPollWorker(QThread):
 
 # ─── The per-axis homing routine ──────────────────────────────────────────────
 
+
+@dataclass(frozen=True)
+class HomeResult:
+    """Structured outcome of one `AxisHomeRoutine.run()` (ADR 0012)."""
+
+    axis: str
+    success: bool
+    message: str
+    stop_counts: int | None
+    stop_code: int | None
+    home_drift_counts: int | None
+    warnings: tuple[str, ...]
+
+
 class AxisHomeRoutine:
     """Everything one axis needs in order to end up homed and zeroed at DP=0, DE=0.
 
@@ -127,38 +147,87 @@ class AxisHomeRoutine:
     _IDLE_POLL_S   = 0.2
 
     def __init__(self, galil: GalilController, axis: str,
-                 progress=None, cancelled=None):
+                 progress=None, cancelled=None, zeroed: bool = False):
         self.galil          = galil
         self.axis           = axis
         self._progress      = progress or (lambda _msg: None)
         self._cancelled     = cancelled or (lambda: False)
+        self.zeroed         = bool(zeroed)
+        self.result: HomeResult | None = None
 
     # ---- The whole routine ---------------------------------------------------
 
     def run(self) -> tuple[bool, str]:
         """Home this axis with one HM pass at 900 cps.
 
-        Returns `(success, message)` — never raises. Runs `pre_home_move()`
-        then one `home_move(900)`, reads `get_stop_code(axis)`, and defines
-        `DP=0` then `DE=0` at the stop. Always restores the slit speed to
+        Returns `(success, message)` — never raises, and sets `self.result`
+        to a `HomeResult` on every path. Runs `pre_home_move()` then one
+        `home_move(900)`, reads `get_stop_code(axis)` and
+        `get_switch_states(axis)` before defining `DP=0` and `DE=0` at the
+        stop (reading `home_drift_counts` if `self.zeroed`). Warnings never fail
+        the home. Always restores the slit speed to
         `DEFAULT_SPEED_COUNTS_PER_SEC` in `finally`.
         """
         axis = self.axis
+        stop: int | None = None
+        code: int | None = None
+        drift: int | None = None
+        warnings: tuple[str, ...] = ()
+
+        def _finish(success: bool, message: str) -> tuple[bool, str]:
+            self.result = HomeResult(
+                axis=axis,
+                success=success,
+                message=message,
+                stop_counts=stop,
+                stop_code=code,
+                home_drift_counts=drift,
+                warnings=warnings,
+            )
+            return success, message
+
         try:
             ok, msg = self.pre_home_move()
             if not ok:
-                return False, msg
+                return _finish(False, msg)
             ok, msg, stop = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC)
             if not ok or stop is None:
-                return False, msg
+                return _finish(False, msg)
             self._progress(f"{axis}: home pass — stopped at {stop} cts")
+            if self.zeroed:
+                drift = stop
             code = self.galil.get_stop_code(axis)
+            sw = self.galil.get_switch_states(axis)
+
+            warning_list: list[str] = []
+            if not sw["reverse_switch"]:
+                warning_list.append(
+                    f"{axis}: home switch tripped but reverse limit clear "
+                    f"at the stop (stop code {code})"
+                )
+            if self.zeroed and is_stall(0, stop):
+                warning_list.append(
+                    f"{axis}: home drift {stop:+d} cts is over stall size "
+                    f"({SC.STALL_THRESHOLD_COUNTS} cts) — check for a stall"
+                )
+            warnings = tuple(warning_list)
 
             self.galil.define_zero(axis)
             self.galil.define_encoder_zero(axis)
-            return True, f"{axis}: homed — stop at {stop} cts (stop code {code}), DP=0"
+
+            if self.zeroed:
+                mm = stop / SC.STEPS_PER_MM[axis]
+                msg = (
+                    f"{axis}: homed — stop at {stop} cts (stop code {code}), "
+                    f"home drift {stop:+d} cts ({mm:+.3f} mm), DP=0"
+                )
+            else:
+                msg = f"{axis}: homed — stop at {stop} cts (stop code {code}), DP=0"
+            for w in warnings:
+                msg += f" — ⚠ {w}"
+            return _finish(True, msg)
         except Exception as e:
-            return False, f"{axis}: homing error — {e}"
+            return _finish(False, f"{axis}: homing error — {e}")
         finally:
             self._restore_speeds()
 
@@ -510,12 +579,15 @@ class AxisHomeRoutine:
 class HomingWorker(QThread):
     """`AxisHomeRoutine` for one axis (HM at 900 cps), on its own thread."""
     progress = Signal(str)
+    result   = Signal(object)      # HomeResult
     done     = Signal(bool, str)   # success, message
 
-    def __init__(self, galil: GalilController, axis: str, parent=None):
+    def __init__(self, galil: GalilController, axis: str, parent=None,
+                 zeroed: bool = False):
         super().__init__(parent)
         self.galil      = galil
         self.axis       = axis
+        self.zeroed     = bool(zeroed)
         self._cancelled = False
 
     def cancel(self):
@@ -526,8 +598,10 @@ class HomingWorker(QThread):
             self.galil, self.axis,
             progress=self.progress.emit,
             cancelled=lambda: self._cancelled,
+            zeroed=self.zeroed,
         )
         ok, msg = routine.run()
+        self.result.emit(routine.result)
         self.done.emit(ok, msg)
 
     def _wait_idle(self, timeout: float = 30.0) -> bool:
@@ -554,15 +628,18 @@ class AutoHomeAllWorker(QThread):
     """
     progress      = Signal(str)          # console line
     axis_started  = Signal(str)          # axis letter
+    axis_result   = Signal(str, object)  # axis letter, HomeResult
     axis_finished = Signal(str, bool, str)   # axis letter, success, message
     done          = Signal(bool, str)    # all succeeded, summary
 
     def __init__(self, galil: GalilController, axes=None, parent=None,
-                 stop_on_failure: bool = True):
+                 stop_on_failure: bool = True,
+                 zeroed_axes: frozenset[str] = frozenset()):
         super().__init__(parent)
         self.galil           = galil
         self.axes            = list(axes if axes is not None else SC.AXIS_LETTERS)
         self.stop_on_failure = stop_on_failure
+        self.zeroed_axes     = frozenset(zeroed_axes)
         self._cancelled      = False
 
     def cancel(self):
@@ -586,10 +663,12 @@ class AutoHomeAllWorker(QThread):
                 self.galil, axis,
                 progress=self.progress.emit,
                 cancelled=lambda: self._cancelled,
+                zeroed=axis in self.zeroed_axes,
             )
             ok, msg = routine.run()
 
             self.progress.emit(f"{'✓' if ok else '✗'} {msg}")
+            self.axis_result.emit(axis, routine.result)
             self.axis_finished.emit(axis, ok, msg)
             (homed if ok else failed).append(axis)
 
