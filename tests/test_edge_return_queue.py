@@ -60,3 +60,18 @@ def test_run_stalled_reads_the_last_reading():
         pass
 
     assert run_stalled([Plain(), Plain()]) is False
+
+
+def test_a_stroke_row_has_its_own_label():
+    from rbl.services.edge_return_queue import StrokeQueueRow
+
+    assert (
+        row_label(StrokeQueueRow("AC", 10))
+        == "A+C — X+ with Y+ · stroke test · 1800 cps · 10 cycles"
+    )
+    assert (
+        row_label(StrokeQueueRow("A", 3))
+        == "A — X+ · stroke test · 1800 cps · 3 cycles"
+    )
+    assert axes_to_run(StrokeQueueRow("BD", 5), {"B"}) == "D"
+    assert axes_to_run(StrokeQueueRow("BD", 5), {"B", "D"}) == ""

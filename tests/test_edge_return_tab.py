@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from unittest.mock import MagicMock
 
 import pytest
-from PySide6.QtWidgets import QApplication, QGroupBox
+from PySide6.QtWidgets import QApplication, QGroupBox, QLabel, QPushButton
 
 from rbl.config import paths
 from rbl.hardware.edge_return import (
@@ -19,6 +19,7 @@ from rbl.hardware.edge_return import (
     analyse_edge_returns,
     summary_line,
 )
+from rbl.hardware.stroke_test import StrokeReading
 
 
 @pytest.fixture(scope="module")
@@ -736,3 +737,182 @@ def test_a_stalled_run_writes_its_csv_with_the_stall_reason(tab, monkeypatch, tm
         rows = list(csv.DictReader(f))
     assert len(rows) == 2
     assert rows[-1]["run_end_reason"] == stall_msg
+
+
+def _deferred_fake_stroke_worker():
+    """Fake StrokeTestWorker that starts on start() and finishes only when told."""
+    made = []
+
+    class DeferredFake:
+        def __init__(self, galil, axis, cycles=10, parent=None):
+            self.galil = galil
+            self.axis = axis
+            self.cycles = cycles
+            self.callbacks = []
+            self.progress = MagicMock()
+            self.cancelled = False
+            self.started = False
+            self.running = False
+            made.append(self)
+
+            class _Sig:
+                def connect(_s, fn):
+                    self.callbacks.append(fn)
+
+            self.done = _Sig()
+
+        def cancel(self):
+            self.cancelled = True
+
+        def isRunning(self):
+            return self.running
+
+        def start(self):
+            self.started = True
+            self.running = True
+
+        def finish(self, ok, msg, readings):
+            self.running = False
+            for fn in self.callbacks:
+                fn(ok, msg, readings)
+
+    return DeferredFake, made
+
+
+def _stroke_readings(*pairs: tuple[int, int]) -> list[StrokeReading]:
+    return [StrokeReading(fwd, 2, rev, 3) for fwd, rev in pairs]
+
+
+def test_a_paired_stroke_run_starts_both_axes_and_names_each_other(tab, monkeypatch, tmp_path):
+    fake, made = _deferred_fake_stroke_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.StrokeTestWorker", fake)
+
+    idx = tab.cbo_stroke_axis.findData("AC")
+    assert idx >= 0
+    tab.cbo_stroke_axis.setCurrentIndex(idx)
+    tab.spn_stroke_cycles.setValue(4)
+
+    tab.btn_stroke_run.click()
+
+    assert len(made) == 2
+    assert [w.axis for w in made] == ["A", "C"]
+    assert all(w.cycles == 4 for w in made)
+    assert all(w.started for w in made)
+    assert tab.btn_stroke_run.text() == "Cancel stroke test"
+    assert not tab.btn_edge_run.isEnabled()
+    assert not tab.btn_edge_queue_run.isEnabled()
+    assert not tab.btn_auto_home_seq.isEnabled()
+    assert "# Stroke test on A+C at 1800 cps, 4 cycles" in _console(tab)
+
+    made[0].finish(True, "ok", _stroke_readings((10000, -5), (10002, -4)))
+    assert tab.axes["A"].btn_move.isEnabled()
+    assert not tab.axes["C"].btn_move.isEnabled()
+
+    made[1].finish(True, "ok", _stroke_readings((9500, -3), (9503, -2)))
+    assert tab.axes["C"].btn_move.isEnabled()
+    assert tab.btn_stroke_run.text() == "Run stroke test"
+    assert tab.btn_edge_run.isEnabled()
+    assert tab.btn_edge_queue_run.isEnabled()
+    assert tab.btn_auto_home_seq.isEnabled()
+
+    a_files = sorted(tmp_path.glob("stroke_test_A_*.csv"))
+    c_files = sorted(tmp_path.glob("stroke_test_C_*.csv"))
+    assert len(a_files) == 1
+    assert len(c_files) == 1
+    with open(a_files[0], newline="", encoding="utf-8") as f:
+        a_rows = list(csv.DictReader(f))
+    with open(c_files[0], newline="", encoding="utf-8") as f:
+        c_rows = list(csv.DictReader(f))
+    assert [r["paired_axis"] for r in a_rows] == ["C", "C"]
+    assert [r["paired_axis"] for r in c_rows] == ["A", "A"]
+    assert [r["run_end_reason"] for r in a_rows] == ["completed", "completed"]
+    assert (
+        "A [X+] stroke test: 2 cycles, forward stops 10000..10002 cts, "
+        "reverse stops -5..-4 cts"
+    ) in _console(tab)
+    assert "# Stroke test CSV:" in _console(tab)
+
+
+def test_the_test_queue_runs_edge_and_stroke_rows_in_order(tab, monkeypatch, tmp_path):
+    edge_fake, edge_made = _deferred_fake_worker()
+    stroke_fake, stroke_made = _deferred_fake_stroke_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", edge_fake)
+    monkeypatch.setattr("rbl.gui.motor_tab.StrokeTestWorker", stroke_fake)
+
+    _choose_axis(tab, "A")
+    tab.btn_edge_queue_add.click()
+
+    tab.cbo_stroke_axis.setCurrentIndex(tab.cbo_stroke_axis.findData("C"))
+    tab.spn_stroke_cycles.setValue(3)
+    tab.btn_stroke_queue_add.click()
+
+    tab.btn_edge_queue_run.click()
+
+    assert len(edge_made) == 1
+    assert edge_made[0].axis == "A"
+    assert stroke_made == []
+    assert not tab.btn_stroke_run.isEnabled()
+    assert not tab.btn_stroke_queue_add.isEnabled()
+
+    edge_made[0].finish(True, "ok", _readings(1000, 1001))
+    assert len(stroke_made) == 1
+    assert stroke_made[0].axis == "C"
+    assert stroke_made[0].cycles == 3
+
+    stroke_made[0].finish(True, "ok", _stroke_readings((9800, -1), (9802, -1)))
+    assert "# Queue finished: 2 ran, 0 skipped" in _console(tab)
+    assert tab.btn_stroke_run.isEnabled()
+    assert tab.btn_stroke_queue_add.isEnabled()
+    assert len(list(tmp_path.glob("edge_return_A_*.csv"))) == 1
+    assert len(list(tmp_path.glob("stroke_test_C_*.csv"))) == 1
+
+
+def test_a_stroke_stall_stops_the_queue(tab, monkeypatch, tmp_path):
+    edge_fake, edge_made = _deferred_fake_worker()
+    stroke_fake, stroke_made = _deferred_fake_stroke_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", edge_fake)
+    monkeypatch.setattr("rbl.gui.motor_tab.StrokeTestWorker", stroke_fake)
+
+    tab.beamline.mark_zeroed("B")
+    tab.beamline.mark_zeroed("D")
+
+    tab.cbo_stroke_axis.setCurrentIndex(tab.cbo_stroke_axis.findData("BD"))
+    tab.spn_stroke_cycles.setValue(5)
+    tab.btn_stroke_queue_add.click()
+
+    _choose_axis(tab, "A")
+    tab.btn_edge_queue_add.click()
+
+    tab.btn_edge_queue_run.click()
+    assert [w.axis for w in stroke_made] == ["B", "D"]
+    w_b, w_d = stroke_made[0], stroke_made[1]
+
+    stall_msg = "B: stall on cycle 2/5 — forward stop at 12000 cts"
+    w_b.finish(False, stall_msg, [
+        StrokeReading(10000, 2, -2, 3),
+        StrokeReading(12000, 2, None, None, stall=True),
+    ])
+    assert w_d.cancelled is True
+    tab.galil.stop.assert_called_with("D")
+    assert tab.beamline.is_zeroed("B") is False
+    assert tab.beamline.is_zeroed("D") is True
+    assert tab.lbl_stall_banner.isVisibleTo(tab)
+
+    w_d.finish(False, "D: cancelled", [StrokeReading(9500, 2, -1, 3)])
+    assert edge_made == []
+    assert "# Queue stopped by a stall: 1 ran, 1 not started" in _console(tab)
+    assert tab.beamline.is_zeroed("B") is False
+    assert tab.lbl_stall_banner.isVisibleTo(tab)
+
+
+def test_the_queue_is_labelled_test_queue(tab):
+    assert tab.lbl_test_queue.text() == "Test queue"
+    for widget in (
+        *tab.findChildren(QLabel),
+        *tab.findChildren(QPushButton),
+        *tab.findChildren(QGroupBox),
+    ):
+        if isinstance(widget, QGroupBox):
+            assert "Edge-return queue" not in widget.title()
+        else:
+            assert "Edge-return queue" not in widget.text()

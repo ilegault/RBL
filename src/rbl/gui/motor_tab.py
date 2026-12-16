@@ -27,21 +27,23 @@ Each axis homes with NEC's `HM` sequence:
     and show `"Homed ⚠"` (with any stall-size drifts collected into one summary
     warning dialog). (AutoHomeAllWorker.)
 
-EDGE-RETURN TEST
-----------------
+EDGE-RETURN AND STROKE TESTS (TEST QUEUE)
+----------------------------------------
 "Edge-Return Test — Homing Repeatability" runs EdgeReturnWorker on one axis at
 the Approach speed so the operator can tell switch jitter (a few counts) from
-lost steps (jumps of about 8 counts) without guessing. It NEVER defines zero
-(no DP, no mark_zeroed) and the below-home floor does not apply to it: it is a
-measurement, not a homing. It refuses to start unless the Galil is connected
-and nothing is homing, and while it runs it locks that axis's motion controls,
-the auto-home button and the Approach speed box. One CSV for the whole run is
-written at the end, even after a failure or cancel, when at least two readings
-were collected.  An operator can also build a queue of runs with different
-axes, speeds, and creep modes to execute in order, or run non-opposing pairs
+lost steps (jumps of about 8 counts) without guessing. "Stroke test" runs
+StrokeTestWorker limit-to-limit at 1800 cps to separate out-slip from in-slip.
+Neither EVER defines zero (no DP, no mark_zeroed) and the below-home floor does
+not apply to them: they are measurements, not homing. Both refuse to start
+unless the Galil is connected and nothing is homing, and while one runs it
+locks those axes' motion controls, the auto-home button and the test settings.
+One CSV per axis for the whole run is written at the end (at least two readings
+for edge-return, at least one for stroke test). An operator can also build a
+shared Test queue mixing edge-return and stroke runs, or run non-opposing pairs
 (A+C or B+D) in parallel; any axis that hits a safety stop is skipped in later
 rows of that queue run, while a stall stops the partner, ends the queue,
-un-zeroes the stalled axis, and raises a dismissible banner (ADR 0012 decision 8).
+un-zeroes the stalled axis, and raises a dismissible banner (ADR 0012 decisions
+7 and 8).
 
 Any homing run locks its axis's jog/move/zero controls (a second command on a
 homing axis is the thing to prevent) but never its Stop, its Home button —
@@ -58,6 +60,8 @@ runs it locks that axis's motion controls, the auto-home button, the
 edge-return button, and the Approach speed box, and refuses to start alongside
 any homing or edge-return run.
 """
+from collections.abc import Sequence
+
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
@@ -86,16 +90,21 @@ from rbl.hardware.galil_workers import (
     GalilPollWorker,
     HomeResult,
     HomingWorker,
+    StrokeTestWorker,
     SwitchMapWorker,
 )
+from rbl.hardware.stroke_test import StrokeReading
 from rbl.hardware.switch_map import SwitchMapRow
 from rbl.services.edge_return_queue import (
     EdgeReturnQueueRow,
+    StrokeQueueRow,
+    TestQueueRow,
     axes_to_run,
     row_label,
     run_stalled,
 )
 from rbl.services.edge_return_writer import write_edge_return_csv
+from rbl.services.stroke_test_writer import write_stroke_test_csv
 from rbl.services.switch_map_writer import write_switch_map_csv
 
 
@@ -911,9 +920,21 @@ class MotorTab(QWidget):
     _EDGE_NOTE_REFUSED = (
         "Edge-return test needs a connected Galil and no homing in progress."
     )
+    _STROKE_NOTE_REFUSED = (
+        "Stroke test needs a connected Galil and no homing in progress."
+    )
+
+    @staticmethod
+    def _populate_test_axis_combo(combo: NoScrollComboBox) -> None:
+        for letter in SC.AXIS_NAMES:
+            combo.addItem(f"{letter} — {SC.AXIS_NAMES[letter]}", letter)
+        for pair in SC.EDGE_RETURN_PAIRS:
+            letters = "+".join(pair)
+            names = " with ".join(SC.AXIS_NAMES[a] for a in pair)
+            combo.addItem(f"{letters} — {names}", pair)
 
     def _build_edge_return_box(self) -> QGroupBox:
-        """The edge-return test: homing repeatability without touching zero."""
+        """The edge-return test, stroke test, and shared test queue."""
         box = QGroupBox("Edge-Return Test — Homing Repeatability")
         lay = QVBoxLayout(box)
         lay.setSpacing(4)
@@ -921,12 +942,7 @@ class MotorTab(QWidget):
         row.setSpacing(6)
 
         self.cbo_edge_axis = NoScrollComboBox()
-        for letter in SC.AXIS_LETTERS:
-            self.cbo_edge_axis.addItem(f"{letter} — {SC.AXIS_NAMES[letter]}", letter)
-        for pair in SC.EDGE_RETURN_PAIRS:
-            letters = "+".join(pair)
-            names = " with ".join(SC.AXIS_NAMES[a] for a in pair)
-            self.cbo_edge_axis.addItem(f"{letters} — {names}", pair)
+        self._populate_test_axis_combo(self.cbo_edge_axis)
         row.addWidget(QLabel("Axis"))
         row.addWidget(self.cbo_edge_axis)
 
@@ -996,6 +1012,29 @@ class MotorTab(QWidget):
         row.addWidget(self.btn_edge_run, stretch=1)
         lay.addLayout(row)
 
+        stroke_row = QHBoxLayout()
+        stroke_row.setSpacing(6)
+        self.cbo_stroke_axis = NoScrollComboBox()
+        self._populate_test_axis_combo(self.cbo_stroke_axis)
+        stroke_row.addWidget(QLabel("Stroke axis"))
+        stroke_row.addWidget(self.cbo_stroke_axis)
+
+        self.spn_stroke_cycles = QuietDoubleSpinBox()
+        self.spn_stroke_cycles.setDecimals(0)
+        self.spn_stroke_cycles.setRange(1.0, 100.0)
+        self.spn_stroke_cycles.setValue(float(SC.STROKE_TEST_DEFAULT_CYCLES))
+        stroke_row.addWidget(QLabel("Cycles"))
+        stroke_row.addWidget(self.spn_stroke_cycles)
+
+        self.btn_stroke_run = QPushButton("Run stroke test")
+        self.btn_stroke_run.clicked.connect(self._on_stroke_run_clicked)
+        stroke_row.addWidget(self.btn_stroke_run)
+
+        self.btn_stroke_queue_add = QPushButton("Add stroke test to queue")
+        self.btn_stroke_queue_add.clicked.connect(self._on_stroke_queue_add)
+        stroke_row.addWidget(self.btn_stroke_queue_add, stretch=1)
+        lay.addLayout(stroke_row)
+
         self.lbl_edge_note = QLabel(self._EDGE_NOTE_STANDING)
         self.lbl_edge_note.setWordWrap(True)
         self.lbl_edge_note.setStyleSheet(
@@ -1016,6 +1055,9 @@ class MotorTab(QWidget):
         banner_row.addWidget(self.lbl_stall_banner, stretch=1)
         banner_row.addWidget(self.btn_stall_dismiss)
         lay.addLayout(banner_row)
+
+        self.lbl_test_queue = QLabel("Test queue")
+        lay.addWidget(self.lbl_test_queue)
 
         self.lst_edge_queue = QListWidget()
         self.lst_edge_queue.setMaximumHeight(110)
@@ -1046,7 +1088,7 @@ class MotorTab(QWidget):
         queue_row.addWidget(self.btn_edge_queue_run, stretch=1)
         lay.addLayout(queue_row)
 
-        self._edge_workers: dict[str, EdgeReturnWorker] = {}
+        self._edge_workers: dict[str, EdgeReturnWorker | StrokeTestWorker] = {}
         self._edge_speed = 0
         self._edge_out_speed = 0
         self._edge_out_counts = 0
@@ -1056,7 +1098,7 @@ class MotorTab(QWidget):
         self._edge_run_last_ok = True
         self._edge_run_last_msg = ""
         self._edge_stalled = False
-        self._edge_queue: list[EdgeReturnQueueRow] = []
+        self._edge_queue: list[TestQueueRow] = []
         self._edge_queue_running = False
         self._edge_queue_cancelled = False
         self._edge_queue_index = 0
@@ -1066,8 +1108,8 @@ class MotorTab(QWidget):
         return box
 
     @property
-    def edge_queue(self) -> list[EdgeReturnQueueRow]:
-        """Return a snapshot of the queued edge-return rows in order."""
+    def edge_queue(self) -> list[TestQueueRow]:
+        """Return a snapshot of the queued test rows in order."""
         return list(self._edge_queue)
 
     def _set_edge_note(self, text: str, role: str = theme.NEUTRAL):
@@ -1158,6 +1200,8 @@ class MotorTab(QWidget):
         self.axes[axis].set_motion_controls_enabled(False)
         self.btn_auto_home_seq.setEnabled(False)
         self.btn_edge_run.setEnabled(False)
+        self.btn_stroke_run.setEnabled(False)
+        self.btn_edge_queue_run.setEnabled(False)
         self.btn_switch_run.setText("Cancel switch map")
         self.lbl_switch_live.setText("")
         self._set_switch_note(f"Switch map running on axis {axis}…", theme.WARN)
@@ -1192,6 +1236,8 @@ class MotorTab(QWidget):
         self._switch_locked_axis = ""
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
         self.btn_edge_run.setEnabled(True)
+        self.btn_stroke_run.setEnabled(True)
+        self.btn_edge_queue_run.setEnabled(True)
         self._update_approach_speed_enabled()
         self.btn_switch_run.setText("Run switch map")
         self._set_switch_note(msg, theme.FAULT if not ok else theme.NEUTRAL)
@@ -1202,6 +1248,8 @@ class MotorTab(QWidget):
         self.spn_edge_out.setEnabled(enabled)
         self.cbo_edge_out_speed.setEnabled(enabled)
         self.cbo_edge_creep.setEnabled(enabled)
+        self.cbo_stroke_axis.setEnabled(enabled)
+        self.spn_stroke_cycles.setEnabled(enabled)
         if enabled:
             self._update_approach_speed_enabled()
         else:
@@ -1209,10 +1257,28 @@ class MotorTab(QWidget):
 
     def _set_edge_queue_buttons_enabled(self, enabled: bool):
         self.btn_edge_queue_add.setEnabled(enabled)
+        self.btn_stroke_queue_add.setEnabled(enabled)
         self.btn_edge_queue_up.setEnabled(enabled)
         self.btn_edge_queue_down.setEnabled(enabled)
         self.btn_edge_queue_remove.setEnabled(enabled)
         self.btn_edge_queue_clear.setEnabled(enabled)
+
+    def _begin_test_run(self, axes: str, note_text: str, start_line: str) -> None:
+        self._edge_run_last_ok = True
+        self._edge_run_last_msg = ""
+        self._edge_stalled = False
+        self._edge_paired_with = (
+            {a: (axes[1] if a == axes[0] else axes[0]) for a in axes}
+            if len(axes) == 2
+            else {axes: ""}
+        )
+        self._edge_locked_axes = set(axes)
+        for axis in axes:
+            self.axes[axis].set_motion_controls_enabled(False)
+        self.btn_auto_home_seq.setEnabled(False)
+        self._set_edge_settings_enabled(False)
+        self._set_edge_note(note_text, theme.WARN)
+        self._log_line(start_line)
 
     def _start_edge_return_run(
         self,
@@ -1228,25 +1294,13 @@ class MotorTab(QWidget):
         self._edge_out_speed = out_speed_used
         self._edge_out_counts = out_counts
         self._edge_creep_mode = creep_mode
-        self._edge_run_last_ok = True
-        self._edge_run_last_msg = ""
-        self._edge_stalled = False
-        self._edge_paired_with = (
-            {a: (axes[1] if a == axes[0] else axes[0]) for a in axes}
-            if len(axes) == 2
-            else {axes: ""}
-        )
-        self._edge_locked_axes = set(axes)
-        for axis in axes:
-            self.axes[axis].set_motion_controls_enabled(False)
-        self.btn_auto_home_seq.setEnabled(False)
-        self._set_edge_settings_enabled(False)
         axes_display = "+".join(axes)
         note_target = f"axis {axes}" if len(axes) == 1 else f"axes {axes_display}"
-        self._set_edge_note(f"Edge-return test running on {note_target}…", theme.WARN)
-        self._log_line(
+        self._begin_test_run(
+            axes,
+            f"Edge-return test running on {note_target}…",
             f"# Edge-return test on {axes_display} at {speed} cps, "
-            f"out at {out_speed_used} cps, {creep_mode} creep"
+            f"out at {out_speed_used} cps, {creep_mode} creep",
         )
         # Register every worker before starting any of them so a synchronous
         # fake or fast completion on one axis never sees _edge_workers empty
@@ -1262,6 +1316,29 @@ class MotorTab(QWidget):
             worker.progress.connect(self._log_line)
             worker.done.connect(
                 lambda ok, msg, readings, a=axis: self._on_edge_return_done(
+                    a, ok, msg, readings,
+                )
+            )
+            workers.append(worker)
+        for worker in workers:
+            worker.start()
+
+    def _start_stroke_run(self, axes: str, cycles: int) -> None:
+        axes_display = "+".join(axes)
+        note_target = f"axis {axes}" if len(axes) == 1 else f"axes {axes_display}"
+        self._begin_test_run(
+            axes,
+            f"Stroke test running on {note_target}…",
+            f"# Stroke test on {axes_display} at "
+            f"{SC.STROKE_TEST_SPEED_COUNTS_PER_SEC} cps, {cycles} cycles",
+        )
+        workers = []
+        for axis in axes:
+            worker = StrokeTestWorker(self.galil, axis, cycles, self)
+            self._edge_workers[axis] = worker
+            worker.progress.connect(self._log_line)
+            worker.done.connect(
+                lambda ok, msg, readings, a=axis: self._on_stroke_done(
                     a, ok, msg, readings,
                 )
             )
@@ -1285,10 +1362,27 @@ class MotorTab(QWidget):
         creep_mode = self.cbo_edge_creep.currentData()
         cycles = int(round(self.spn_edge_cycles.value()))
         self.btn_edge_run.setText("Cancel edge-return test")
+        self.btn_stroke_run.setEnabled(False)
         self.btn_edge_queue_run.setEnabled(False)
         self._start_edge_return_run(
             axis, speed, out_speed_choice, creep_mode, cycles, out_counts,
         )
+
+    def _on_stroke_run_clicked(self):
+        if self._edge_workers:
+            for worker in list(self._edge_workers.values()):
+                worker.cancel()
+            self._set_edge_note("Cancelling after the current cycle…", theme.WARN)
+            return
+        if not self.galil.connected or self._any_homing_active():
+            self._set_edge_note(self._STROKE_NOTE_REFUSED, theme.WARN)
+            return
+        axis = self.cbo_stroke_axis.currentData()
+        cycles = int(round(self.spn_stroke_cycles.value()))
+        self.btn_stroke_run.setText("Cancel stroke test")
+        self.btn_edge_run.setEnabled(False)
+        self.btn_edge_queue_run.setEnabled(False)
+        self._start_stroke_run(axis, cycles)
 
     def _on_edge_queue_add(self):
         row = EdgeReturnQueueRow(
@@ -1298,6 +1392,15 @@ class MotorTab(QWidget):
             creep_mode=self.cbo_edge_creep.currentData(),
             cycles=int(round(self.spn_edge_cycles.value())),
             out_counts=int(round(self.spn_edge_out.value())),
+        )
+        self._edge_queue.append(row)
+        self.lst_edge_queue.addItem(row_label(row))
+        self.lst_edge_queue.setCurrentRow(len(self._edge_queue) - 1)
+
+    def _on_stroke_queue_add(self):
+        row = StrokeQueueRow(
+            axes=self.cbo_stroke_axis.currentData(),
+            cycles=int(round(self.spn_stroke_cycles.value())),
         )
         self._edge_queue.append(row)
         self.lst_edge_queue.addItem(row_label(row))
@@ -1356,6 +1459,7 @@ class MotorTab(QWidget):
         self._set_edge_queue_buttons_enabled(False)
         self.btn_edge_queue_run.setText("Cancel queue")
         self.btn_edge_run.setEnabled(False)
+        self.btn_stroke_run.setEnabled(False)
         self._set_edge_settings_enabled(False)
         self.btn_auto_home_seq.setEnabled(False)
         self._advance_edge_queue()
@@ -1375,14 +1479,17 @@ class MotorTab(QWidget):
                 continue
             self._edge_queue_ran += 1
             self._log_line(f"# Queue row {row_num}/{total}: {row_label(row)}")
-            self._start_edge_return_run(
-                axes,
-                row.approach_speed,
-                row.out_speed,
-                row.creep_mode,
-                row.cycles,
-                row.out_counts,
-            )
+            if isinstance(row, StrokeQueueRow):
+                self._start_stroke_run(axes, row.cycles)
+            else:
+                self._start_edge_return_run(
+                    axes,
+                    row.approach_speed,
+                    row.out_speed,
+                    row.creep_mode,
+                    row.cycles,
+                    row.out_counts,
+                )
             return
         self._finish_edge_queue(cancelled=False, last_ok=True, last_msg="")
 
@@ -1402,6 +1509,8 @@ class MotorTab(QWidget):
         self.btn_edge_queue_run.setText("Run queue")
         self.btn_edge_run.setEnabled(True)
         self.btn_edge_run.setText("Run edge-return test")
+        self.btn_stroke_run.setEnabled(True)
+        self.btn_stroke_run.setText("Run stroke test")
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
         self._set_edge_settings_enabled(True)
         if stalled:
@@ -1426,6 +1535,70 @@ class MotorTab(QWidget):
     def _on_edge_return_done(self, axis: str, ok: bool, msg: str, readings: list):
         readings = list(readings)
         stalled = run_stalled(readings)
+        if not stalled:
+            if ok:
+                self._log_line(summary_line(
+                    analyse_edge_returns([r.stop_counts for r in readings]),
+                    axis,
+                    self._edge_speed,
+                    "stop",
+                ))
+                self._log_line(summary_line(
+                    analyse_edge_returns([r.edge_counts for r in readings]),
+                    axis,
+                    self._edge_speed,
+                    "edge",
+                ))
+            else:
+                self._log_line("✗ " + msg)
+        if len(readings) >= 2:
+            path = write_edge_return_csv(
+                axis,
+                [(self._edge_speed, readings)],
+                out_speed_cps=self._edge_out_speed,
+                out_counts=self._edge_out_counts,
+                creep_mode=self._edge_creep_mode,
+                paired_axis=self._edge_paired_with.get(axis, ""),
+                run_end_reason="completed" if (ok and not stalled) else msg,
+            )
+            self._log_line(f"# Edge-return CSV: {path}")
+        self._finish_axis_run(axis, ok, msg, readings)
+
+    def _on_stroke_done(
+        self, axis: str, ok: bool, msg: str, readings: list[StrokeReading],
+    ) -> None:
+        readings = list(readings)
+        stalled = run_stalled(readings)
+        if not stalled:
+            if ok:
+                fwd = [r.forward_stop_counts for r in readings]
+                rev = [
+                    r.reverse_stop_counts for r in readings
+                    if r.reverse_stop_counts is not None
+                ]
+                if fwd and rev:
+                    slit = SC.AXIS_NAMES[axis]
+                    self._log_line(
+                        f"{axis} [{slit}] stroke test: {len(readings)} cycles, "
+                        f"forward stops {min(fwd)}..{max(fwd)} cts, "
+                        f"reverse stops {min(rev)}..{max(rev)} cts"
+                    )
+            else:
+                self._log_line("✗ " + msg)
+        if readings:
+            path = write_stroke_test_csv(
+                axis,
+                readings,
+                paired_axis=self._edge_paired_with.get(axis, ""),
+                run_end_reason="completed" if (ok and not stalled) else msg,
+            )
+            self._log_line(f"# Stroke test CSV: {path}")
+        self._finish_axis_run(axis, ok, msg, readings)
+
+    def _finish_axis_run(
+        self, axis: str, ok: bool, msg: str, readings: Sequence[object],
+    ) -> None:
+        stalled = run_stalled(readings)
         if stalled:
             self._log_line(f"✗ STALL {msg}")
             self.beamline.clear_zeroed_axis(axis)
@@ -1442,35 +1615,10 @@ class MotorTab(QWidget):
             self._show_stall_banner(axis, msg)
             self._edge_run_last_ok = False
             self._edge_run_last_msg = msg
-        elif ok:
-            self._log_line(summary_line(
-                analyse_edge_returns([r.stop_counts for r in readings]),
-                axis,
-                self._edge_speed,
-                "stop",
-            ))
-            self._log_line(summary_line(
-                analyse_edge_returns([r.edge_counts for r in readings]),
-                axis,
-                self._edge_speed,
-                "edge",
-            ))
-        else:
-            self._log_line("✗ " + msg)
+        elif not ok:
             self._edge_run_last_ok = False
             if not self._edge_stalled:
                 self._edge_run_last_msg = msg
-        if len(readings) >= 2:
-            path = write_edge_return_csv(
-                axis,
-                [(self._edge_speed, readings)],
-                out_speed_cps=self._edge_out_speed,
-                out_counts=self._edge_out_counts,
-                creep_mode=self._edge_creep_mode,
-                paired_axis=self._edge_paired_with.get(axis, ""),
-                run_end_reason="completed" if (ok and not stalled) else msg,
-            )
-            self._log_line(f"# Edge-return CSV: {path}")
         self._edge_workers.pop(axis, None)
         if axis in self._edge_locked_axes:
             self.axes[axis].set_motion_controls_enabled(True)
@@ -1508,7 +1656,10 @@ class MotorTab(QWidget):
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
         self._set_edge_settings_enabled(True)
         self.btn_edge_queue_run.setEnabled(True)
+        self.btn_edge_run.setEnabled(True)
         self.btn_edge_run.setText("Run edge-return test")
+        self.btn_stroke_run.setEnabled(True)
+        self.btn_stroke_run.setText("Run stroke test")
         self._set_edge_note(msg if not ok else self._EDGE_NOTE_STANDING,
                             theme.FAULT if not ok else theme.NEUTRAL)
 
