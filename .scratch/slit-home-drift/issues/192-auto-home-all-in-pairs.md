@@ -1,6 +1,6 @@
 # 192: Auto-Home All in pairs
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -32,11 +32,11 @@ Auto-Home takes half as long when it homes jaws that cannot meet at the same tim
 
 ## Acceptance criteria
 
-- [ ] Test `test_paired_auto_home_homes_a_with_c_at_the_same_time` in `tests/test_auto_home.py`: with a `SimGalil` subclass whose `home("A")` waits (timeout 2 s) on a `threading.Event` that `home("C")` sets, `AutoHomeAllWorker(sim, ["A", "B", "C", "D"], paired=True)` run synchronously homes all four (`done` is `True` with `"4/4 axes homed"`). `axis_finished` order is `A, C, B, D`. Every `home` for B or D in `sim.calls` comes after both `define_zero` calls for A and C.
-- [ ] Test `test_a_failure_in_a_pair_finishes_the_pair_and_skips_the_next` in `tests/test_auto_home.py`: with C's slit set to reach its reverse limit before home (as the existing test test_a_failure_stops_the_run_and_names_what_was_skipped does for B), a paired run gives `axis_finished` `[("A", True), ("C", False)]`. `define_zero` happened for A only, `sim.calls` has no call naming B or D, and the summary contains `"not attempted: B, D"`.
-- [ ] Test `test_the_pairing_box_defaults_on_and_persists` in `tests/test_auto_home.py`: a new `MotorTab` has `chk_auto_home_paired` checked and button text `"Auto-Home All — In Pairs"`. Unchecking it saves `auto_home_paired=False` (read back with `load_settings()`), and a second new `MotorTab` starts unchecked with button text `"Auto-Home All — One at a Time"`.
-- [ ] Test `test_auto_home_confirmation_describes_hm_homing` and test `test_auto_home_note_and_tooltip_describe_hm_homing` in `tests/test_auto_home.py` (rewrites both in place; keep the assert count): with the box checked, the confirmation, standing text and tooltip equal the paired strings in step 4. Test `test_a_declined_confirmation_starts_nothing` (rewrites it in place) expects the button text `"Auto-Home All — In Pairs"`.
-- [ ] Test `test_start_auto_home_passes_the_pairing_choice` in `tests/test_auto_home.py` (worker class monkeypatched to record its constructor keywords): starting Auto-Home with the box checked passes `paired=True`, and with it unchecked passes `paired=False`.
+- [x] Test `test_paired_auto_home_homes_a_with_c_at_the_same_time` in `tests/test_auto_home.py`: with a `SimGalil` subclass whose `home("A")` waits (timeout 2 s) on a `threading.Event` that `home("C")` sets, `AutoHomeAllWorker(sim, ["A", "B", "C", "D"], paired=True)` run synchronously homes all four (`done` is `True` with `"4/4 axes homed"`). `axis_finished` order is `A, C, B, D`. Every `home` for B or D in `sim.calls` comes after both `define_zero` calls for A and C.
+- [x] Test `test_a_failure_in_a_pair_finishes_the_pair_and_skips_the_next` in `tests/test_auto_home.py`: with C's slit set to reach its reverse limit before home (as the existing test test_a_failure_stops_the_run_and_names_what_was_skipped does for B), a paired run gives `axis_finished` `[("A", True), ("C", False)]`. `define_zero` happened for A only, `sim.calls` has no call naming B or D, and the summary contains `"not attempted: B, D"`.
+- [x] Test `test_the_pairing_box_defaults_on_and_persists` in `tests/test_auto_home.py`: a new `MotorTab` has `chk_auto_home_paired` checked and button text `"Auto-Home All — In Pairs"`. Unchecking it saves `auto_home_paired=False` (read back with `load_settings()`), and a second new `MotorTab` starts unchecked with button text `"Auto-Home All — One at a Time"`.
+- [x] Test `test_auto_home_confirmation_describes_hm_homing` and test `test_auto_home_note_and_tooltip_describe_hm_homing` in `tests/test_auto_home.py` (rewrites both in place; keep the assert count): with the box checked, the confirmation, standing text and tooltip equal the paired strings in step 4. Test `test_a_declined_confirmation_starts_nothing` (rewrites it in place) expects the button text `"Auto-Home All — In Pairs"`.
+- [x] Test `test_start_auto_home_passes_the_pairing_choice` in `tests/test_auto_home.py` (worker class monkeypatched to record its constructor keywords): starting Auto-Home with the box checked passes `paired=True`, and with it unchecked passes `paired=False`.
 
 **What tests may fake:** the Galil (`SimGalil` and subclasses), the confirmation dialog, the worker class in the tab tests. `AutoHomeAllWorker`, `AxisHomeRoutine`, `MotorTab` and the settings store are real.
 
@@ -54,3 +54,15 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_a
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-16 — Implemented (PR #278)
+
+- Built `AutoHomeAllWorker(..., paired: bool = False)` in `src/rbl/hardware/galil_workers.py`: groups requested axes by `SC.EDGE_RETURN_PAIRS` (`AC`, then `BD`), runs each axis in a pair concurrently via `threading.Thread` over `AxisHomeRoutine.run()`, joins both, emits `axis_result`, progress, and `axis_finished` in pair order, and skips later pairs when any axis in a pair fails and `stop_on_failure` is true. `paired=False` retains the sequential path unchanged.
+- Built `MotorTab.chk_auto_home_paired` (`"Home in pairs (A+C, then B+D)"`) in `src/rbl/gui/motor_tab.py`: initialized from `slit_settings_store.load_settings()`, disabled while Auto-Home runs, persisting changes via `dataclasses.replace(load_settings()[0], auto_home_paired=...)` so other settings are preserved, updating the button, standing note, tooltip, and confirmation text, and passing `paired` into `AutoHomeAllWorker`.
+- Proving tests in `tests/test_auto_home.py`:
+  - `TestAutoHomeAllWorker::test_paired_auto_home_homes_a_with_c_at_the_same_time` proves concurrent A+C homing followed by B+D.
+  - `TestAutoHomeAllWorker::test_a_failure_in_a_pair_finishes_the_pair_and_skips_the_next` proves pair-failure handling and skipping B and D.
+  - `TestMotorTabAutoHome::test_the_pairing_box_defaults_on_and_persists` proves default-on, persistence across `MotorTab` instances, and preservation of `rehome_threshold_mm`.
+  - `TestMotorTabAutoHome::test_auto_home_confirmation_describes_hm_homing`, `test_auto_home_note_and_tooltip_describe_hm_homing`, and `test_a_declined_confirmation_starts_nothing` prove the paired UI strings.
+  - `TestMotorTabAutoHome::test_start_auto_home_passes_the_pairing_choice` proves `_start_auto_home` passes `paired=True` / `paired=False` and locks/restores the checkbox and button text.
+- CI green on PR #278 (`lint` and `test (3.14)`).
