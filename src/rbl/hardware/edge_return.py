@@ -44,6 +44,7 @@ class EdgeReturnReading:
     edge_hi_counts: int | None = field(default=None, compare=False)
     ended_at: datetime | None = field(default=None, compare=False)
     stop_code: int | None = field(default=None, compare=False)
+    stall: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)

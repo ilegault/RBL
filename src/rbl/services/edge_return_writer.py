@@ -74,6 +74,15 @@ def write_edge_return_csv(
                     if reading.ended_at is None
                     else reading.ended_at.isoformat(timespec="seconds")
                 )
+                if reading.stall:
+                    edge_cells: list[int | str] = ["", "", "", ""]
+                else:
+                    edge_cells = [
+                        reading.edge_counts,
+                        reading.edge_counts - first.edge_counts,
+                        "" if reading.edge_lo_counts is None else reading.edge_lo_counts,
+                        "" if reading.edge_hi_counts is None else reading.edge_hi_counts,
+                    ]
                 w.writerow([
                     axis_letter,
                     slit,
@@ -82,10 +91,7 @@ def write_edge_return_csv(
                     reading.stop_counts,
                     reading.stop_counts - first.stop_counts,
                     "" if reading.stop_code is None else reading.stop_code,
-                    reading.edge_counts,
-                    reading.edge_counts - first.edge_counts,
-                    "" if reading.edge_lo_counts is None else reading.edge_lo_counts,
-                    "" if reading.edge_hi_counts is None else reading.edge_hi_counts,
+                    *edge_cells,
                     out_speed_cell,
                     out_counts_cell,
                     creep_mode,

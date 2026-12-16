@@ -36,7 +36,11 @@ it runs `pre_home_move` once, then repeats N cycles of moving out `out_counts`
 `HM` (`home_move`) at `approach_speed` to record the stop position and stop code
 (read immediately at rest before creeping out moves the axis), and
 creeping out one count at a time to the release edge (`creep_to_release`). It
-never calls `define_zero` or `define_encoder_zero`.
+never calls `define_zero` or `define_encoder_zero`. If a cycle's stop position
+jumps by more than `STALL_THRESHOLD_COUNTS` from the cycle before, the routine
+flags that reading as a stall and returns immediately without creeping or
+moving the axis further, so a stalled jaw is never driven again unattended
+(ADR 0012 decision 8).
 """
 import time
 from collections.abc import Callable
@@ -47,6 +51,7 @@ from PySide6.QtCore import QThread, Signal
 from rbl.config import hardware_config as SC
 from rbl.hardware.edge_return import EdgeReturnReading
 from rbl.hardware.galil_driver import GalilController
+from rbl.hardware.stall import is_stall
 from rbl.hardware.switch_map import (
     SwitchMapRow,
     find_switch_edges,
@@ -689,6 +694,27 @@ class EdgeReturnRoutine:
                 if not ok or stop is None:
                     return False, msg, readings
                 stop_code = g.get_stop_code(axis)
+
+                if readings and is_stall(readings[-1].stop_counts, stop):
+                    prev_stop = readings[-1].stop_counts
+                    readings.append(
+                        EdgeReturnReading(
+                            stop,
+                            stop,
+                            edge_lo_counts=None,
+                            edge_hi_counts=None,
+                            ended_at=self._clock(),
+                            stop_code=stop_code,
+                            stall=True,
+                        )
+                    )
+                    return (
+                        False,
+                        f"{axis}: stall on cycle {k}/{self.cycles} — stop at {stop} cts, "
+                        f"{stop - prev_stop:+d} cts from the cycle before "
+                        f"(over {SC.STALL_THRESHOLD_COUNTS}) — run stopped",
+                        readings,
+                    )
 
                 if self.creep_mode == "sweep":
                     ok, msg, bracket = home.sweep_to_release(self.approach_speed)
