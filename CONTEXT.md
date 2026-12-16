@@ -463,8 +463,9 @@ operator cannot change it.
 
 **Home pass** — a pre-home move if needed, then the Galil's `HM` at the homing speed,
 waiting until the axis is at rest. On these slits the reverse limit ends `HM`, so the pass
-is accepted when the home switch reads tripped and the stop code is 3 (or 10). Homing is two
-home passes whose stop positions agree, followed by defining zero at the second stop.
+is accepted when the home switch reads tripped and the stop code is 3 (or 10). Homing is one
+home pass followed by defining zero at its stop. Homing fails only when the pass itself
+fails, never because of how far the stop position has moved.
 
 **Stop position** — the commanded position, at rest, where a home pass's `HM` stopped. It
 is where homing puts zero, and the edge-return test records it every cycle.
@@ -506,12 +507,51 @@ failed and sets no zero.
 
 **Zeroed** — an axis whose zero has been defined (by homing, or by the operator) since the
 Galil was last connected. Reconnecting the Galil or an emergency stop makes every
-axis not zeroed again. A slit position on an axis that is not zeroed is an offset
+axis not zeroed again, and a stall makes the stalled axis not zeroed. A slit position on an axis that is not zeroed is an offset
 from wherever the controller happened to start, not a distance from beam centre.
 
 **Lost step** — a step the controller sent that the motor did not take. The
 controller still counts it, so the commanded position moves on and the jaw does
 not. A stalled stepper loses steps in whole groups of four full steps.
+
+**Home drift** — on an axis that is already zeroed, the stop position a home pass reads
+before homing redefines zero. It is how far the commanded position has moved away from the
+jaw since the last zero: the steps lost since then, including any lost in the home pass
+itself. Homing records it whenever the axis was zeroed, then zeroes as usual.
+
+**Slip rate** — the counts an axis loses per count it moves, for one axis, one speed and
+one direction (in or out). Signed, because these slits lose steps in a consistent direction
+rather than at random. A slip rate belongs to the hardware it was measured on and carries
+the date it was measured.
+
+**Estimated drift** — how far the jaw is from its commanded position right now, estimated:
+each move since the axis's last zero, its counts times the slip rate for that axis, speed
+and direction, added up. A home's home drift is the estimated drift plus whatever the home
+pass itself slipped. An estimate, not a measurement: a stall can lose thousands of steps at
+once, and no slip rate predicts it.
+
+**Stall** — one event in which a stepper loses a whole block of steps at once, hundreds to
+tens of thousands of counts, as opposed to the few counts a cycle that slip loses. A test
+cycle whose stop position jumps by stall size from the cycle before is a stall: the run
+ends, the rest of the queue is not started, and the operator is warned.
+
+**Stroke test** — a measurement of slip by direction: move an axis out until the forward
+limit stops it and record the forward stop, then in until the reverse limit stops it and
+record the reverse stop, and repeat, without homing or redefining zero. Each leg runs
+between two switches that do not move, so each leg's count, set against the true stroke,
+shows that leg's slip.
+
+**Forward stop** / **Reverse stop** — the commanded position, at rest, where the forward or
+reverse limit stopped an axis during a stroke test.
+
+**Thimble** — the micrometer dial on each slit drive. It turns with the motor, so it shows
+motion the jaw really made, not motion the controller counted. One division is 0.001 in
+(16 counts); one turn is 25 divisions (400 counts). The only position reference outside the
+controller.
+
+**True stroke** — the distance between an axis's reverse stop and forward stop, read on the
+thimble. It does not change while that axis's switches and drive are left alone, so it is
+read once per axis and again after any hardware change to it.
 
 **Edge-return test** — a measurement of homing repeatability: move an axis out at the out
 speed, run `HM` at the approach speed, record the stop position, creep out to the release
@@ -524,9 +564,9 @@ test reports what it measured; it does not judge a run good or bad.
 (X+ with Y+) or B with D (X- with Y-). Never two jaws of the same pair of slits. Each axis's
 record names the axis it ran alongside.
 
-**Edge-return queue** — a list of edge-return runs the operator builds, each with its own
-axis or paired run and settings, run one after another. An axis that stops a run for safety
-is left out of the rest of the queue.
+**Test queue** — a list of edge-return and stroke-test runs the operator builds, each with
+its own axis or paired run and settings, run one after another. An axis that stops a run for
+safety is left out of the rest of the queue; a stall stops the whole queue.
 
 **Switch map** — a measurement of where an axis's switches change state: step the
 axis slowly in through the home switch and the reverse limit, then back out, reading
