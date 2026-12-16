@@ -1,6 +1,6 @@
 # 187: Stall threshold and the pure stall check
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -26,9 +26,9 @@ A prefactor that three later tickets share (home drift, the edge-return stall, t
 
 ## Acceptance criteria
 
-- [ ] Test `test_a_jump_over_the_threshold_is_a_stall` in `tests/test_stall.py` (new file): `is_stall(0, 1001)`, `is_stall(5000, 3999)` and `is_stall(-12, -1013)` are all `True`.
-- [ ] Test `test_a_jump_at_or_under_the_threshold_is_not_a_stall` in `tests/test_stall.py`: `is_stall(0, 1000)`, `is_stall(0, -1000)`, `is_stall(-12, -20)` and `is_stall(7, 7)` are all `False`.
-- [ ] Test `test_stall_threshold_is_1000_counts_and_read_at_call_time` in `tests/test_stall.py`: `SC.STALL_THRESHOLD_COUNTS == 1000`; with it monkeypatched to 10, `is_stall(0, 11)` is `True` and `is_stall(0, 10)` is `False`.
+- [x] Test `test_a_jump_over_the_threshold_is_a_stall` in `tests/test_stall.py` (new file): `is_stall(0, 1001)`, `is_stall(5000, 3999)` and `is_stall(-12, -1013)` are all `True`.
+- [x] Test `test_a_jump_at_or_under_the_threshold_is_not_a_stall` in `tests/test_stall.py`: `is_stall(0, 1000)`, `is_stall(0, -1000)`, `is_stall(-12, -20)` and `is_stall(7, 7)` are all `False`.
+- [x] Test `test_stall_threshold_is_1000_counts_and_read_at_call_time` in `tests/test_stall.py`: `SC.STALL_THRESHOLD_COUNTS == 1000`; with it monkeypatched to 10, `is_stall(0, 11)` is `True` and `is_stall(0, 10)` is `False`.
 
 **What tests may fake:** nothing. Pure functions only.
 
@@ -46,3 +46,12 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-16 — Implemented and verified (PR #265)
+- Added `STALL_THRESHOLD_COUNTS = 1000` (with ADR 0012 comment) in `src/rbl/config/hardware_config.py`.
+- Added pure `src/rbl/hardware/stall.py` with `is_stall(previous_counts: int, current_counts: int) -> bool` reading `SC.STALL_THRESHOLD_COUNTS` at call time.
+- Added `tests/test_stall.py`:
+  - `test_a_jump_over_the_threshold_is_a_stall` proves jumps > 1000 counts return `True`.
+  - `test_a_jump_at_or_under_the_threshold_is_not_a_stall` proves jumps <= 1000 counts return `False`.
+  - `test_stall_threshold_is_1000_counts_and_read_at_call_time` proves default 1000 and call-time threshold lookup via `monkeypatch`.
+- Gate (`ruff check .`, `check_tests_first.py`, `type_gate.py`, `pytest tests/test_stall.py`) and CI (`lint`, `test (3.14)`) passed.
