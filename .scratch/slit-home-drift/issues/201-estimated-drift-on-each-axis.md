@@ -1,6 +1,6 @@
 # 201: Estimated drift on each axis, amber above the re-home threshold
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -40,11 +40,11 @@ Each axis panel shows how far the jaw may be from where the app says it is. The 
 
 ## Acceptance criteria
 
-- [ ] Test `test_estimated_drift_is_fed_from_commanded_positions` in `tests/test_estimated_drift_wiring.py` (new file; `slit_calibration.SLIP_RATES` monkeypatched to hold `("A", 1800, "out"): SlipRate(0.001, 0.0002, 20, "d", ("s",))` before `Beamline()` is built; `beamline.galil` a MagicMock whose `get_position` returns 0): after `mark_zeroed("A")`, `move_axis_counts("A", 10000)` at slit speed 1800 records the start. A poll with A at `pos=5000, moving=True`, then one at `pos=6000, moving=False` (cut short by Stop), gives `estimated_drift("A") == DriftEstimate(approx(6.0), approx(1.2))` and `drift_travel("A") == {(1800, "out"): 6000}`.
-- [ ] Test `test_an_unexplained_position_change_makes_the_estimate_unknown` in `tests/test_estimated_drift_wiring.py`: on a zeroed A, polls at `pos=0` then `pos=500` with no motion started give `estimated_drift("A") is None`. `mark_zeroed("A")` brings back `DriftEstimate(0.0, 0.0)`.
-- [ ] Test `test_estimated_drift_is_unknown_on_an_axis_that_is_not_zeroed` in `tests/test_estimated_drift_wiring.py`: a new `Beamline` gives `None` on every axis. After `mark_zeroed("B")` then `clear_zeroed()`, B gives `None`.
-- [ ] Test `test_axis_panel_shows_estimated_drift_and_turns_amber` in `tests/test_auto_home.py` (`tab` fixture; `tab.beamline.estimated_drift` monkeypatched): with `DriftEstimate(50.0, 5.0)` and the default threshold, after `update_state` the A panel's `lbl_drift.text() == "Est. drift: +50 ± 5 cts (+0.079 mm)"` with the neutral style. After `spn_rehome_threshold.setValue(0.05)` and another `update_state`, the style is `theme.status_label(theme.WARN)`. With `None`, the text is `"Est. drift: unknown"`.
-- [ ] Test `test_rehome_threshold_box_defaults_and_persists` in `tests/test_auto_home.py`: a new `MotorTab` has `spn_rehome_threshold.value() == 0.1`. Setting 0.25 makes `load_settings()[0]` equal `SlitSettings(auto_home_paired=True, rehome_threshold_mm=0.25)` and `tab.beamline.rehome_threshold_mm() == 0.25`. A second new `MotorTab` starts at 0.25.
+- [x] Test `test_estimated_drift_is_fed_from_commanded_positions` in `tests/test_estimated_drift_wiring.py` (new file; `slit_calibration.SLIP_RATES` monkeypatched to hold `("A", 1800, "out"): SlipRate(0.001, 0.0002, 20, "d", ("s",))` before `Beamline()` is built; `beamline.galil` a MagicMock whose `get_position` returns 0): after `mark_zeroed("A")`, `move_axis_counts("A", 10000)` at slit speed 1800 records the start. A poll with A at `pos=5000, moving=True`, then one at `pos=6000, moving=False` (cut short by Stop), gives `estimated_drift("A") == DriftEstimate(approx(6.0), approx(1.2))` and `drift_travel("A") == {(1800, "out"): 6000}`.
+- [x] Test `test_an_unexplained_position_change_makes_the_estimate_unknown` in `tests/test_estimated_drift_wiring.py`: on a zeroed A, polls at `pos=0` then `pos=500` with no motion started give `estimated_drift("A") is None`. `mark_zeroed("A")` brings back `DriftEstimate(0.0, 0.0)`.
+- [x] Test `test_estimated_drift_is_unknown_on_an_axis_that_is_not_zeroed` in `tests/test_estimated_drift_wiring.py`: a new `Beamline` gives `None` on every axis. After `mark_zeroed("B")` then `clear_zeroed()`, B gives `None`.
+- [x] Test `test_axis_panel_shows_estimated_drift_and_turns_amber` in `tests/test_auto_home.py` (`tab` fixture; `tab.beamline.estimated_drift` monkeypatched): with `DriftEstimate(50.0, 5.0)` and the default threshold, after `update_state` the A panel's `lbl_drift.text() == "Est. drift: +50 ± 5 cts (+0.079 mm)"` with the neutral style. After `spn_rehome_threshold.setValue(0.05)` and another `update_state`, the style is `theme.status_label(theme.WARN)`. With `None`, the text is `"Est. drift: unknown"`.
+- [x] Test `test_rehome_threshold_box_defaults_and_persists` in `tests/test_auto_home.py`: a new `MotorTab` has `spn_rehome_threshold.value() == 0.1`. Setting 0.25 makes `load_settings()[0]` equal `SlitSettings(auto_home_paired=True, rehome_threshold_mm=0.25)` and `tab.beamline.rehome_threshold_mm() == 0.25`. A second new `MotorTab` starts at 0.25.
 
 **What tests may fake:** the Galil (MagicMock), `slit_calibration.SLIP_RATES` (monkeypatched dict), `Beamline.estimated_drift` in the panel test only. `Beamline`, `EstimatedDrift`, the settings store (temp file via conftest) and `MotorTab` are real.
 
@@ -62,3 +62,14 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16 (done):** Wired per-axis `EstimatedDrift` tracking and GUI display in PR #276:
+  - `src/rbl/state/motor_control.py`: added per-axis `EstimatedDrift`, `_drift_baseline`, `_pending_motion`, `rehome_threshold_mm` / `set_rehome_threshold_mm`, `note_motion_started`, `estimated_drift`, `drift_travel`; updated `move_axis_counts`, `ingest_motor_poll`, `mark_zeroed`, `clear_zeroed`, `motors_disconnected`, and the module docstring (`ESTIMATED DRIFT`).
+  - `src/rbl/gui/motor_tab.py`: added `AxisControls.lbl_drift` with amber threshold highlighting (`theme.WARN`), wired `AxisControls._jog` to `note_motion_started`, emitted `raw_state_changed` before `update_state` in `MotorTab._on_state`, and added persisted `spn_rehome_threshold` (`QuietDoubleSpinBox` with `unit_row(..., "mm")`) in `_build_auto_home_box`.
+  - `tests/test_slit_cross_screen.py`: added `get_position` to `_FakeGalil` to match `GalilController`'s interface.
+  - Criterion 1 proved by `tests/test_estimated_drift_wiring.py::test_estimated_drift_is_fed_from_commanded_positions`
+  - Criterion 2 proved by `tests/test_estimated_drift_wiring.py::test_an_unexplained_position_change_makes_the_estimate_unknown`
+  - Criterion 3 proved by `tests/test_estimated_drift_wiring.py::test_estimated_drift_is_unknown_on_an_axis_that_is_not_zeroed`
+  - Criterion 4 proved by `tests/test_auto_home.py::TestMotorTabAutoHome::test_axis_panel_shows_estimated_drift_and_turns_amber`
+  - Criterion 5 proved by `tests/test_auto_home.py::TestMotorTabAutoHome::test_rehome_threshold_box_defaults_and_persists`
+  - Additional coverage: `test_pending_motion_waits_to_start_and_completes_on_new_motion` (`tests/test_estimated_drift_wiring.py`) and `test_jog_feeds_estimated_drift_via_commanded_position` (`tests/test_auto_home.py`).
