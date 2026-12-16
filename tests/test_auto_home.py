@@ -445,17 +445,17 @@ class TestMotorTabAutoHome:
             def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
                 super().__init__(parent)
                 self.zeroed_axes = zeroed_axes
-                self._running = False
+                self.running = False
                 created.append(self)
 
             def start(self):
-                self._running = True
+                self.running = True
 
             def cancel(self):
                 pass
 
             def isRunning(self):
-                return self._running
+                return self.running
 
         warnings: list[tuple[str, str]] = []
         monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
@@ -469,7 +469,7 @@ class TestMotorTabAutoHome:
         w1.axis_finished.emit("A", False, "A: first reason")
         w1.axis_finished.emit("B", True, "B: homed")
         w1.axis_finished.emit("C", False, "C: second reason")
-        w1._running = False
+        w1.running = False
         w1.done.emit(False, "S")
 
         assert warnings == [(
@@ -481,7 +481,7 @@ class TestMotorTabAutoHome:
         tab.btn_auto_home_seq.click()
         w2 = created[-1]
         w2.axis_finished.emit("D", False, "D: third reason")
-        w2._running = False
+        w2.running = False
         w2.done.emit(False, "S2")
 
         assert warnings == [(
@@ -507,17 +507,17 @@ class TestMotorTabAutoHome:
             def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
                 super().__init__(parent)
                 self.zeroed_axes = zeroed_axes
-                self._running = False
+                self.running = False
                 created.append(self)
 
             def start(self):
-                self._running = True
+                self.running = True
 
             def cancel(self):
                 pass
 
             def isRunning(self):
-                return self._running
+                return self.running
 
         warnings: list[tuple[str, str]] = []
         monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
@@ -557,7 +557,7 @@ class TestMotorTabAutoHome:
         w.axis_finished.emit("A", True, res_a.message)
         w.axis_result.emit("B", res_b)
         w.axis_finished.emit("B", True, res_b.message)
-        w._running = False
+        w.running = False
         w.done.emit(True, "Auto-home complete — 2/2 axes homed; homed: A, B")
 
         assert warnings == [("Auto-home: large home drift", stall_warning)]
@@ -585,17 +585,17 @@ class TestMotorTabAutoHome:
             def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
                 super().__init__(parent)
                 self.zeroed_axes = zeroed_axes
-                self._running = False
+                self.running = False
                 created.append(self)
 
             def start(self):
-                self._running = True
+                self.running = True
 
             def cancel(self):
                 pass
 
             def isRunning(self):
-                return self._running
+                return self.running
 
         warnings: list[tuple[str, str]] = []
         monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
@@ -621,7 +621,7 @@ class TestMotorTabAutoHome:
         w.axis_finished.emit("C", True, "C")
         w.axis_result.emit("D", HomeResult("D", True, "D", 1400, 3, 1400, (w_d,)))
         w.axis_finished.emit("D", True, "D")
-        w._running = False
+        w.running = False
         w.done.emit(True, "Auto-home complete")
 
         assert tab.axes["A"].lbl_status.text() == "Homed ⚠"
@@ -1047,7 +1047,7 @@ class TestHomeButton:
                 self.kwargs = kwargs
                 self.cancelled = False
                 self._progress_cbs = []
-                self._result_cbs = []
+                self.result_cbs = []
                 self._done_cbs = []
                 made.append(self)
 
@@ -1059,7 +1059,7 @@ class TestHomeButton:
                         self._cbs.append(fn)
 
                 self.progress = _Sig(self._progress_cbs)
-                self.result = _Sig(self._result_cbs)
+                self.result = _Sig(self.result_cbs)
                 self.done = _Sig(self._done_cbs)
 
             def start(self):
@@ -1074,7 +1074,7 @@ class TestHomeButton:
             def finish(self, ok: bool, msg: str, res=None):
                 running["v"] = False
                 if res is not None:
-                    for fn in self._result_cbs:
+                    for fn in self.result_cbs:
                         fn(res)
                 for fn in self._done_cbs:
                     fn(ok, msg)
@@ -1130,14 +1130,14 @@ class TestHomeButton:
             def __init__(self, galil, axis, parent=None, zeroed=False):
                 super().__init__(parent)
                 self.zeroed = zeroed
-                self._running = False
+                self.running = False
                 made.append(self)
 
             def start(self):
-                self._running = True
+                self.running = True
 
             def isRunning(self):
-                return self._running
+                return self.running
 
             def cancel(self):
                 pass
@@ -1173,7 +1173,7 @@ class TestHomeButton:
             home_drift_counts=-1500,
             warnings=(stall_warning,),
         )
-        w._running = False
+        w.running = False
         w.result.emit(res)
         w.done.emit(True, res.message)
 
@@ -1188,7 +1188,7 @@ class TestHomeButton:
         w2 = made[-1]
         rev_warn = "A: home switch tripped but reverse limit clear at the stop (stop code 10)"
         res2 = HomeResult("A", True, f"A: homed — ⚠ {rev_warn}", -3, 10, -3, (rev_warn,))
-        w2._running = False
+        w2.running = False
         w2.result.emit(res2)
         w2.done.emit(True, res2.message)
         assert not any(e[0] == "dialog" for e in events)
