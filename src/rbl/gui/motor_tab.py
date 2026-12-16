@@ -18,10 +18,14 @@ HOMING WITH HM (ADR 0010, ADR 0012)
 Each axis homes with NEC's `HM` sequence:
 
   - "Home {axis}" on each panel: pre-home move off the switch if needed, then
-    one `HM` pass at 900 cps, defining `DP=0` and `DE=0` at the stop.
+    one `HM` pass at 900 cps, defining `DP=0` and `DE=0` at the stop. When the
+    axis is already zeroed, the stop position is read first as home drift, and
+    a stall-size drift shows a warning dialog after logging.
   - "Auto-Home All — One at a Time": all four, sequentially, on one thread.
     One axis in motion and one command on the wire at any moment; a failure
-    stops the run with the untried axes untouched. (AutoHomeAllWorker.)
+    stops the run with the untried axes untouched, while home warnings carry on
+    and show `"Homed ⚠"` (with any stall-size drifts collected into one summary
+    warning dialog). (AutoHomeAllWorker.)
 
 EDGE-RETURN TEST
 ----------------
@@ -79,6 +83,7 @@ from rbl.hardware.galil_workers import (
     AutoHomeAllWorker,
     EdgeReturnWorker,
     GalilPollWorker,
+    HomeResult,
     HomingWorker,
     SwitchMapWorker,
 )
@@ -120,6 +125,11 @@ def dp_axes(command: str) -> str:
     slots = rest.split(",")[:len(SC.AXIS_LETTERS)]
     return "".join(SC.AXIS_LETTERS[i] for i, slot in enumerate(slots) if slot.strip())
 
+
+def _stall_warnings(result: HomeResult) -> list[str]:
+    """Return any stall-size home-drift warnings carried by `result`."""
+    return [w for w in result.warnings if "stall size" in w]
+
 # ─── Per-axis control groupbox ────────────────────────────────────────────────
 
 class AxisControls(QGroupBox):
@@ -141,6 +151,7 @@ class AxisControls(QGroupBox):
         self._busy_fn  = busy_fn
         self._homing_worker: HomingWorker | None = None
         self._homing_in_progress = False
+        self._last_home_result: HomeResult | None = None
         # A status line held by something outside this panel — the all-axes
         # auto-home sequencer, which drives this axis without owning one of
         # this panel's workers. While it is set, the 5 Hz poll must not paint
@@ -559,13 +570,20 @@ class AxisControls(QGroupBox):
         # A jog or a Move on this axis mid-run would collide with the routine's
         # own motion. The home button stays live — it is the Cancel.
         self._homing_in_progress = True
+        self._last_home_result = None
         self.homing_state_changed.emit(True)
         self.set_motion_controls_enabled(False)
 
-        self._homing_worker = HomingWorker(g, self.axis, self)
+        self._homing_worker = HomingWorker(
+            g, self.axis, self, zeroed=self.beamline.is_zeroed(self.axis),
+        )
         self._homing_worker.progress.connect(self.log)
+        self._homing_worker.result.connect(self._on_homing_result)
         self._homing_worker.done.connect(self._on_homing_done)
         self._homing_worker.start()
+
+    def _on_homing_result(self, result: HomeResult):
+        self._last_home_result = result
 
     def _reset_home_buttons(self):
         self.btn_home.setText(f"Home {self.axis}")
@@ -585,6 +603,12 @@ class AxisControls(QGroupBox):
         self.log(f"{'✓' if success else '✗'} {msg}")
         if not success:
             QMessageBox.warning(self, "Homing failed", msg)
+        elif self._last_home_result is not None:
+            stall_warnings = _stall_warnings(self._last_home_result)
+            if stall_warnings:
+                QMessageBox.warning(
+                    self, "Large home drift", "\n".join(stall_warnings)
+                )
 
     # ---- Status held from outside -------------------------------------------
 
@@ -681,6 +705,8 @@ class MotorTab(QWidget):
         self._auto_worker: AutoHomeAllWorker | None = None          # sequential
         self._auto_homing_locked = False
         self._auto_failures: list[str] = []
+        self._auto_results: dict[str, HomeResult] = {}
+        self._auto_stall_warnings: list[str] = []
 
         outer_layout = QHBoxLayout(self)
         outer_layout.setContentsMargins(8, 8, 8, 8)
@@ -1452,17 +1478,23 @@ class MotorTab(QWidget):
             return
 
         self._auto_failures.clear()
+        self._auto_results.clear()
+        self._auto_stall_warnings.clear()
         self._lock_axes_for_auto_home(True, "Queued for auto-home")
         self.btn_auto_home_seq.setText("Cancel Auto-Home")
         self._set_auto_home_note("Auto-homing all four axes, one at a time…",
                                  theme.WARN)
         self._log_line("# Auto-home ALL — sequential, one command at a time.")
 
+        zeroed_axes = frozenset(
+            a for a in SC.AXIS_LETTERS if self.beamline.is_zeroed(a)
+        )
         self._auto_worker = AutoHomeAllWorker(
-            self.galil, SC.AXIS_LETTERS, self,
+            self.galil, SC.AXIS_LETTERS, self, zeroed_axes=zeroed_axes,
         )
         self._auto_worker.progress.connect(self._log_line)
         self._auto_worker.axis_started.connect(self._on_auto_axis_started)
+        self._auto_worker.axis_result.connect(self._on_auto_axis_result)
         self._auto_worker.axis_finished.connect(self._on_auto_axis_finished)
         self._auto_worker.done.connect(self._on_auto_home_done)
         self._auto_worker.start()
@@ -1475,6 +1507,10 @@ class MotorTab(QWidget):
             f"Auto-homing axis {axis} [{SC.AXIS_NAMES.get(axis, axis)}]…",
             theme.WARN)
 
+    def _on_auto_axis_result(self, axis: str, result: HomeResult):
+        self._auto_results[axis] = result
+        self._auto_stall_warnings.extend(_stall_warnings(result))
+
     def _on_auto_axis_finished(self, axis: str, ok: bool, msg: str):
         if not ok:
             self._auto_failures.append(msg)
@@ -1484,8 +1520,13 @@ class MotorTab(QWidget):
         if ok:
             # The routine ends on DP=0, so this axis is now zeroed on Beamline.
             self.beamline.mark_zeroed(axis)
-        panel.set_external_status("Homed ✓" if ok else "Home FAILED",
-                                  theme.OK if ok else theme.FAULT)
+            result = self._auto_results.get(axis)
+            if result is not None and result.warnings:
+                panel.set_external_status("Homed ⚠", theme.WARN)
+            else:
+                panel.set_external_status("Homed ✓", theme.OK)
+        else:
+            panel.set_external_status("Home FAILED", theme.FAULT)
 
     def _on_auto_home_done(self, ok: bool, summary: str):
         self._lock_axes_for_auto_home(False)
@@ -1499,6 +1540,12 @@ class MotorTab(QWidget):
                 else summary
             )
             QMessageBox.warning(self, "Auto-home did not complete", body)
+        if self._auto_stall_warnings:
+            QMessageBox.warning(
+                self,
+                "Auto-home: large home drift",
+                "\n".join(self._auto_stall_warnings),
+            )
 
     def _on_approach_speed_changed(self, value: float):
         self.beamline.set_home_approach_speed(int(round(value)))

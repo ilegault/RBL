@@ -213,6 +213,25 @@ class TestAutoHomeAllWorker:
         assert results[0][0] is False
         assert "cancelled" in results[0][1]
 
+    def test_auto_home_passes_zeroed_axes_and_reports_each_result(self, qapp):
+        from tests.sim_slit import SimGalil
+
+        sim = SimGalil()
+        w = AutoHomeAllWorker(sim, ["A", "C"], zeroed_axes=frozenset({"C"}))
+        events: list[tuple] = []
+        w.axis_result.connect(lambda a, r: events.append(("result", a, r)))
+        w.axis_finished.connect(lambda a, ok, _m: events.append(("finished", a, ok)))
+        w.done.connect(lambda ok, _m: events.append(("done", ok)))
+        w.run()
+
+        result_events = [(e[1], e[2]) for e in events if e[0] == "result"]
+        assert [a for a, _ in result_events] == ["A", "C"]
+        res_a, res_c = result_events[0][1], result_events[1][1]
+        assert res_a.home_drift_counts is None
+        assert isinstance(res_c.home_drift_counts, int)
+        assert events.index(("result", "A", res_a)) < events.index(("finished", "A", True))
+        assert events.index(("result", "C", res_c)) < events.index(("finished", "C", True))
+
 
 # ---- The buttons on the Stepper Motors tab -----------------------------------
 
@@ -419,22 +438,24 @@ class TestMotorTabAutoHome:
         class FakeAutoHomeWorker(QObject):
             progress = Signal(str)
             axis_started = Signal(str)
+            axis_result = Signal(str, object)
             axis_finished = Signal(str, bool, str)
             done = Signal(bool, str)
 
-            def __init__(self, galil, axes, parent=None):
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
                 super().__init__(parent)
-                self._running = False
+                self.zeroed_axes = zeroed_axes
+                self.running = False
                 created.append(self)
 
             def start(self):
-                self._running = True
+                self.running = True
 
             def cancel(self):
                 pass
 
             def isRunning(self):
-                return self._running
+                return self.running
 
         warnings: list[tuple[str, str]] = []
         monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
@@ -448,7 +469,7 @@ class TestMotorTabAutoHome:
         w1.axis_finished.emit("A", False, "A: first reason")
         w1.axis_finished.emit("B", True, "B: homed")
         w1.axis_finished.emit("C", False, "C: second reason")
-        w1._running = False
+        w1.running = False
         w1.done.emit(False, "S")
 
         assert warnings == [(
@@ -460,13 +481,155 @@ class TestMotorTabAutoHome:
         tab.btn_auto_home_seq.click()
         w2 = created[-1]
         w2.axis_finished.emit("D", False, "D: third reason")
-        w2._running = False
+        w2.running = False
         w2.done.emit(False, "S2")
 
         assert warnings == [(
             "Auto-home did not complete",
             "S2\n\nD: third reason",
         )]
+
+    def test_a_large_home_drift_shows_one_warning_dialog_after_auto_home(self, tab, monkeypatch):
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.gui import theme
+        from rbl.hardware.galil_workers import HomeResult
+
+        created: list[object] = []
+
+        class FakeAutoHomeWorker(QObject):
+            progress = Signal(str)
+            axis_started = Signal(str)
+            axis_result = Signal(str, object)
+            axis_finished = Signal(str, bool, str)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+                super().__init__(parent)
+                self.zeroed_axes = zeroed_axes
+                self.running = False
+                created.append(self)
+
+            def start(self):
+                self.running = True
+
+            def cancel(self):
+                pass
+
+            def isRunning(self):
+                return self.running
+
+        warnings: list[tuple[str, str]] = []
+        monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
+        monkeypatch.setattr(
+            "rbl.gui.motor_tab.QMessageBox.warning",
+            lambda _parent, title, body: warnings.append((title, body)),
+        )
+
+        stall_warning = (
+            "A: home drift -1500 cts is over stall size (1000 cts) — check for a stall"
+        )
+        res_a = HomeResult(
+            axis="A",
+            success=True,
+            message=(
+                "A: homed — stop at -1500 cts (stop code 3), "
+                f"home drift -1500 cts (-2.381 mm), DP=0 — ⚠ {stall_warning}"
+            ),
+            stop_counts=-1500,
+            stop_code=3,
+            home_drift_counts=-1500,
+            warnings=(stall_warning,),
+        )
+        res_b = HomeResult(
+            axis="B",
+            success=True,
+            message="B: homed — stop at -12 cts (stop code 3), DP=0",
+            stop_counts=-12,
+            stop_code=3,
+            home_drift_counts=None,
+            warnings=(),
+        )
+
+        tab.btn_auto_home_seq.click()
+        w = created[-1]
+        w.axis_result.emit("A", res_a)
+        w.axis_finished.emit("A", True, res_a.message)
+        w.axis_result.emit("B", res_b)
+        w.axis_finished.emit("B", True, res_b.message)
+        w.running = False
+        w.done.emit(True, "Auto-home complete — 2/2 axes homed; homed: A, B")
+
+        assert warnings == [("Auto-home: large home drift", stall_warning)]
+        assert tab.axes["A"].lbl_status.text() == "Homed ⚠"
+        assert theme.WARN in tab.axes["A"].lbl_status.styleSheet()
+        assert tab.axes["B"].lbl_status.text() == "Homed ✓"
+
+    def test_auto_home_passes_zeroed_axes_and_collects_multiple_stall_warnings(
+        self, tab, monkeypatch
+    ):
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.gui import theme
+        from rbl.hardware.galil_workers import HomeResult
+
+        created: list[object] = []
+
+        class FakeAutoHomeWorker(QObject):
+            progress = Signal(str)
+            axis_started = Signal(str)
+            axis_result = Signal(str, object)
+            axis_finished = Signal(str, bool, str)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+                super().__init__(parent)
+                self.zeroed_axes = zeroed_axes
+                self.running = False
+                created.append(self)
+
+            def start(self):
+                self.running = True
+
+            def cancel(self):
+                pass
+
+            def isRunning(self):
+                return self.running
+
+        warnings: list[tuple[str, str]] = []
+        monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
+        monkeypatch.setattr(
+            "rbl.gui.motor_tab.QMessageBox.warning",
+            lambda _parent, title, body: warnings.append((title, body)),
+        )
+
+        tab.beamline.mark_zeroed("B")
+        tab.beamline.mark_zeroed("D")
+        tab.btn_auto_home_seq.click()
+        w = created[-1]
+        assert w.zeroed_axes == frozenset({"B", "D"})
+
+        w_a = "A: home switch tripped but reverse limit clear at the stop (stop code 10)"
+        w_b = "B: home drift -1200 cts is over stall size (1000 cts) — check for a stall"
+        w_d = "D: home drift +1400 cts is over stall size (1000 cts) — check for a stall"
+        w.axis_result.emit("A", HomeResult("A", True, "A", -3, 10, None, (w_a,)))
+        w.axis_finished.emit("A", True, "A")
+        w.axis_result.emit("B", HomeResult("B", True, "B", -1200, 3, -1200, (w_b,)))
+        w.axis_finished.emit("B", True, "B")
+        w.axis_result.emit("C", HomeResult("C", True, "C", -12, 3, None, ()))
+        w.axis_finished.emit("C", True, "C")
+        w.axis_result.emit("D", HomeResult("D", True, "D", 1400, 3, 1400, (w_d,)))
+        w.axis_finished.emit("D", True, "D")
+        w.running = False
+        w.done.emit(True, "Auto-home complete")
+
+        assert tab.axes["A"].lbl_status.text() == "Homed ⚠"
+        assert theme.WARN in tab.axes["A"].lbl_status.styleSheet()
+        assert tab.axes["B"].lbl_status.text() == "Homed ⚠"
+        assert tab.axes["C"].lbl_status.text() == "Homed ✓"
+        assert tab.axes["D"].lbl_status.text() == "Homed ⚠"
+        assert warnings == [("Auto-home: large home drift", f"{w_b}\n{w_d}")]
 
     def test_connect_logs_hv_for_every_axis(self, tab, monkeypatch):
         from rbl.gui import motor_tab as mt
@@ -740,6 +903,130 @@ class TestHmHoming:
         assert msg_rf == "C: step pulses still pending: TD -10, RP -12"
         assert g_rest_fail.set_speed.call_args_list[-1].args == ("C", 1800)
 
+    def test_a_zeroed_axis_reads_its_home_drift_before_zero(self):
+        from tests.sim_slit import SimGalil
+
+        sim = SimGalil(slip_on_home={2: 8})
+        r1 = AxisHomeRoutine(sim, "C", zeroed=False)
+        ok1, msg1 = r1.run()
+        assert ok1 is True, msg1
+        assert r1.result is not None
+        assert r1.result.home_drift_counts is None
+
+        sim.move_relative("C", 2000)
+
+        r2 = AxisHomeRoutine(sim, "C", zeroed=True)
+        ok2, msg2 = r2.run()
+        assert ok2 is True, msg2
+        assert r2.result is not None
+        assert r2.result.home_drift_counts == -8
+        assert r2.result.stop_counts == -8
+        assert r2.result.stop_code == 3
+        assert r2.result.success is True
+        assert "home drift -8 cts (-0.013 mm)" in msg2
+
+        home_indices = [i for i, c in enumerate(sim.calls) if c == ("home", ("C",))]
+        zero_indices = [i for i, c in enumerate(sim.calls) if c == ("define_zero", ("C",))]
+        assert len(home_indices) == 2
+        assert len(zero_indices) == 2
+        pos_before_second_zero = [
+            i for i, c in enumerate(sim.calls[:zero_indices[1]])
+            if c == ("get_position", ("C",))
+        ]
+        assert pos_before_second_zero[-1] > home_indices[1]
+
+    def test_a_stall_size_home_drift_warns_and_still_zeroes(self):
+        from tests.sim_slit import SimGalil
+
+        sim = SimGalil(slip_on_home={2: 1500})
+        r1 = AxisHomeRoutine(sim, "C", zeroed=False)
+        ok1, msg1 = r1.run()
+        assert ok1 is True, msg1
+
+        sim.move_relative("C", 2000)
+
+        r2 = AxisHomeRoutine(sim, "C", zeroed=True)
+        ok2, msg2 = r2.run()
+        assert ok2 is True, msg2
+        assert r2.result is not None
+        assert r2.result.success is True
+        assert r2.result.home_drift_counts == -1500
+        assert r2.result.warnings == (
+            "C: home drift -1500 cts is over stall size (1000 cts) — check for a stall",
+        )
+        assert len(sim.slits["C"].zeroed_at) == 2
+
+    def test_routine_sets_result_on_failure_and_exception(self):
+        # Pre-home move failure leaves stop_counts/stop_code/home_drift_counts None.
+        g_fail = _galil(home=True, moving=False)
+        r_fail = AxisHomeRoutine(g_fail, "C", zeroed=True)
+        ok, msg = r_fail.run()
+        assert ok is False
+        assert r_fail.result is not None
+        assert r_fail.result.axis == "C"
+        assert r_fail.result.success is False
+        assert r_fail.result.message == msg
+        assert r_fail.result.stop_counts is None
+        assert r_fail.result.stop_code is None
+        assert r_fail.result.home_drift_counts is None
+        assert r_fail.result.warnings == ()
+
+        # Exception after home_move preserves stop_counts and home_drift_counts.
+        g_err = _galil(moving=False)
+        g_err.get_switch_states.side_effect = [
+            _switches(),
+            _switches(),
+            _switches(home=True, reverse=True),
+        ]
+        g_err.get_stop_code.side_effect = [3, RuntimeError("boom")]
+        g_err.get_position.return_value = -15
+        g_err.get_step_count.return_value = -15
+        r_err = AxisHomeRoutine(g_err, "C", zeroed=True)
+        ok_err, msg_err = r_err.run()
+        assert ok_err is False
+        assert "boom" in msg_err
+        assert r_err.result is not None
+        assert r_err.result.success is False
+        assert r_err.result.stop_counts == -15
+        assert r_err.result.home_drift_counts == -15
+        assert r_err.result.stop_code is None
+
+    def test_homing_worker_emits_result_before_done(self, qapp):
+        from tests.sim_slit import SimGalil
+
+        sim = SimGalil()
+        hw = HomingWorker(sim, "C", zeroed=True)
+        events: list[tuple] = []
+        hw.result.connect(lambda r: events.append(("result", r)))
+        hw.done.connect(lambda ok, msg: events.append(("done", ok, msg)))
+        hw.run()
+
+        assert [e[0] for e in events] == ["result", "done"]
+        res = events[0][1]
+        assert res.axis == "C"
+        assert res.success is True
+        assert res.home_drift_counts == -12
+        assert events[1][1] is True
+        assert events[1][2] == res.message
+
+    def test_a_home_with_the_reverse_limit_clear_is_accepted_with_a_warning(self):
+        from tests.sim_slit import SimGalil
+
+        sim = SimGalil(
+            trip_at=-3, release_at=6,
+            reverse_trip_at=-53, reverse_release_at=-44,
+        )
+        r = AxisHomeRoutine(sim, "C")
+        ok, msg = r.run()
+        assert ok is True, msg
+        assert r.result is not None
+        assert r.result.success is True
+        assert r.result.stop_code == 10
+        assert sim.slits["C"].zeroed_at == [-3]
+        assert r.result.warnings == (
+            "C: home switch tripped but reverse limit clear at the stop (stop code 10)",
+        )
+
 
 class TestHomeButton:
     def test_one_home_button_that_cancels_and_locks(self, tab, monkeypatch):
@@ -760,6 +1047,7 @@ class TestHomeButton:
                 self.kwargs = kwargs
                 self.cancelled = False
                 self._progress_cbs = []
+                self.result_cbs = []
                 self._done_cbs = []
                 made.append(self)
 
@@ -771,6 +1059,7 @@ class TestHomeButton:
                         self._cbs.append(fn)
 
                 self.progress = _Sig(self._progress_cbs)
+                self.result = _Sig(self.result_cbs)
                 self.done = _Sig(self._done_cbs)
 
             def start(self):
@@ -782,8 +1071,11 @@ class TestHomeButton:
             def cancel(self):
                 self.cancelled = True
 
-            def finish(self, ok: bool, msg: str):
+            def finish(self, ok: bool, msg: str, res=None):
                 running["v"] = False
+                if res is not None:
+                    for fn in self.result_cbs:
+                        fn(res)
                 for fn in self._done_cbs:
                     fn(ok, msg)
 
@@ -794,7 +1086,7 @@ class TestHomeButton:
         panel.btn_home.click()
         assert len(made) == 1
         assert made[0].args == (tab.beamline.galil, "A", panel)
-        assert made[0].kwargs == {}
+        assert made[0].kwargs == {"zeroed": False}
         assert panel.btn_home.text() == "Cancel"
         assert not panel.btn_jog_neg.isEnabled()
         assert not panel.btn_move.isEnabled()
@@ -818,3 +1110,85 @@ class TestHomeButton:
         assert not panel.btn_jog_neg.isEnabled()
         assert not panel.btn_move.isEnabled()
         assert panel.btn_home.text() == "Home A"
+
+    def test_single_axis_home_passes_zeroed_and_warns_after_logging(
+        self, tab, monkeypatch
+    ):
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.gui import motor_tab as mt
+        from rbl.hardware.galil_workers import HomeResult
+
+        made = []
+        events: list[tuple] = []
+
+        class FakeHomingWorker(QObject):
+            progress = Signal(str)
+            result = Signal(object)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axis, parent=None, zeroed=False):
+                super().__init__(parent)
+                self.zeroed = zeroed
+                self.running = False
+                made.append(self)
+
+            def start(self):
+                self.running = True
+
+            def isRunning(self):
+                return self.running
+
+            def cancel(self):
+                pass
+
+        monkeypatch.setattr(mt, "HomingWorker", FakeHomingWorker)
+        monkeypatch.setattr(
+            mt.QMessageBox,
+            "warning",
+            staticmethod(lambda _p, title, body: events.append(("dialog", title, body))),
+        )
+
+        tab.beamline.mark_zeroed("A")
+        panel = tab.axes["A"]
+        orig_log = panel.log
+        panel.log = lambda line: (events.append(("log", line)), orig_log(line))
+
+        panel.btn_home.click()
+        w = made[-1]
+        assert w.zeroed is True
+
+        stall_warning = (
+            "A: home drift -1500 cts is over stall size (1000 cts) — check for a stall"
+        )
+        res = HomeResult(
+            axis="A",
+            success=True,
+            message=(
+                "A: homed — stop at -1500 cts (stop code 3), "
+                f"home drift -1500 cts (-2.381 mm), DP=0 — ⚠ {stall_warning}"
+            ),
+            stop_counts=-1500,
+            stop_code=3,
+            home_drift_counts=-1500,
+            warnings=(stall_warning,),
+        )
+        w.running = False
+        w.result.emit(res)
+        w.done.emit(True, res.message)
+
+        assert ("dialog", "Large home drift", stall_warning) in events
+        log_idx = next(i for i, e in enumerate(events) if e[0] == "log" and res.message in e[1])
+        dlg_idx = events.index(("dialog", "Large home drift", stall_warning))
+        assert dlg_idx > log_idx
+
+        # Reverse-limit-clear warning alone does not pop the large-drift dialog.
+        events.clear()
+        panel.btn_home.click()
+        w2 = made[-1]
+        rev_warn = "A: home switch tripped but reverse limit clear at the stop (stop code 10)"
+        res2 = HomeResult("A", True, f"A: homed — ⚠ {rev_warn}", -3, 10, -3, (rev_warn,))
+        w2.running = False
+        w2.result.emit(res2)
+        w2.done.emit(True, res2.message)
+        assert not any(e[0] == "dialog" for e in events)

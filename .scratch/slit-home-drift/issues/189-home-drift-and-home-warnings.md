@@ -1,6 +1,6 @@
 # 189: Home drift and home warnings
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -32,11 +32,11 @@ A home of an axis that is already zeroed reads how far the count had wandered be
 
 ## Acceptance criteria
 
-- [ ] Test `test_a_zeroed_axis_reads_its_home_drift_before_zero` in `tests/test_auto_home.py`: on `SimGalil(slip_on_home={2: 8})`, axis C is homed once with `zeroed=False` (result `home_drift_counts is None`), moved out with `sim.move_relative("C", 2000)`, then homed with `zeroed=True`. The second result has `home_drift_counts == -8`, `stop_counts == -8`, `stop_code == 3`, `success is True`, and a message containing `"home drift -8 cts (-0.013 mm)"`. In `sim.calls`, the last `get_position` for C before the second `define_zero` comes after the second `home`.
-- [ ] Test `test_a_stall_size_home_drift_warns_and_still_zeroes` in `tests/test_auto_home.py`: the same setup with `slip_on_home={2: 1500}` gives `success is True`, `home_drift_counts == -1500`, `warnings == ("C: home drift -1500 cts is over stall size (1000 cts) — check for a stall",)`, and `zeroed_at` has two entries.
-- [ ] Test `test_a_home_with_the_reverse_limit_clear_is_accepted_with_a_warning` in `tests/test_auto_home.py`: on `SimGalil(trip_at=-3, release_at=6, reverse_trip_at=-53, reverse_release_at=-44)`, C homes with `success is True`, `stop_code == 10`, `zeroed_at == [-3]`, and `warnings == ("C: home switch tripped but reverse limit clear at the stop (stop code 10)",)`.
-- [ ] Test `test_auto_home_passes_zeroed_axes_and_reports_each_result` in `tests/test_auto_home.py`: `AutoHomeAllWorker(SimGalil(), ["A", "C"], zeroed_axes=frozenset({"C"}))`, run synchronously, emits `axis_result` for A then C. A's `HomeResult.home_drift_counts is None` and C's is an `int`, each emitted before that axis's `axis_finished`.
-- [ ] Test `test_a_large_home_drift_shows_one_warning_dialog_after_auto_home` in `tests/test_auto_home.py` (through the `tab` fixture, with the worker's signals driven by hand and `QMessageBox.warning` monkeypatched): after `axis_result` for A carries a stall-size warning and `done(True, ...)` arrives, exactly one warning dialog titled `"Auto-home: large home drift"` was shown with that warning as its body, and A's panel status reads `"Homed ⚠"`.
+- [x] Test `test_a_zeroed_axis_reads_its_home_drift_before_zero` in `tests/test_auto_home.py`: on `SimGalil(slip_on_home={2: 8})`, axis C is homed once with `zeroed=False` (result `home_drift_counts is None`), moved out with `sim.move_relative("C", 2000)`, then homed with `zeroed=True`. The second result has `home_drift_counts == -8`, `stop_counts == -8`, `stop_code == 3`, `success is True`, and a message containing `"home drift -8 cts (-0.013 mm)"`. In `sim.calls`, the last `get_position` for C before the second `define_zero` comes after the second `home`.
+- [x] Test `test_a_stall_size_home_drift_warns_and_still_zeroes` in `tests/test_auto_home.py`: the same setup with `slip_on_home={2: 1500}` gives `success is True`, `home_drift_counts == -1500`, `warnings == ("C: home drift -1500 cts is over stall size (1000 cts) — check for a stall",)`, and `zeroed_at` has two entries.
+- [x] Test `test_a_home_with_the_reverse_limit_clear_is_accepted_with_a_warning` in `tests/test_auto_home.py`: on `SimGalil(trip_at=-3, release_at=6, reverse_trip_at=-53, reverse_release_at=-44)`, C homes with `success is True`, `stop_code == 10`, `zeroed_at == [-3]`, and `warnings == ("C: home switch tripped but reverse limit clear at the stop (stop code 10)",)`.
+- [x] Test `test_auto_home_passes_zeroed_axes_and_reports_each_result` in `tests/test_auto_home.py`: `AutoHomeAllWorker(SimGalil(), ["A", "C"], zeroed_axes=frozenset({"C"}))`, run synchronously, emits `axis_result` for A then C. A's `HomeResult.home_drift_counts is None` and C's is an `int`, each emitted before that axis's `axis_finished`.
+- [x] Test `test_a_large_home_drift_shows_one_warning_dialog_after_auto_home` in `tests/test_auto_home.py` (through the `tab` fixture, with the worker's signals driven by hand and `QMessageBox.warning` monkeypatched): after `axis_result` for A carries a stall-size warning and `done(True, ...)` arrives, exactly one warning dialog titled `"Auto-home: large home drift"` was shown with that warning as its body, and A's panel status reads `"Homed ⚠"`.
 
 **What tests may fake:** the Galil (`SimGalil`; the `_galil` MagicMock), `QMessageBox.warning`, the Auto-Home worker's thread (call `run()` synchronously or emit its signals by hand). `AxisHomeRoutine`, `HomeResult` and `MotorTab` are real.
 
@@ -54,3 +54,17 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_a
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-16 — Implemented (PR #273)
+
+**Built:**
+- `src/rbl/hardware/galil_workers.py`: added frozen `HomeResult` dataclass; updated `AxisHomeRoutine` (`zeroed: bool = False`) to read `home_drift_counts` before `define_zero`, record reverse-limit-clear and stall-size home-drift warnings without failing or skipping zeroing, format drift and warnings into the message, and set `self.result` on every return path (including failures and exceptions); updated `HomingWorker` (`zeroed`, `result = Signal(object)`) and `AutoHomeAllWorker` (`zeroed_axes`, `axis_result = Signal(str, object)`).
+- `src/rbl/gui/motor_tab.py`: wired `Beamline.is_zeroed` into `AxisControls._start_homing` and `MotorTab._start_auto_home`; added `"Large home drift"` warning dialog after logging on single-axis stall-size drift, `"Homed ⚠"` (`theme.WARN`) panel status on any warning in Auto-Home, and collected Auto-Home stall-size warnings into one `"Auto-home: large home drift"` dialog after the run (including when the run succeeded).
+
+**Proving tests (`tests/test_auto_home.py`):**
+- Criterion 1: `TestHmHoming::test_a_zeroed_axis_reads_its_home_drift_before_zero`
+- Criterion 2: `TestHmHoming::test_a_stall_size_home_drift_warns_and_still_zeroes`
+- Criterion 3: `TestHmHoming::test_a_home_with_the_reverse_limit_clear_is_accepted_with_a_warning`
+- Criterion 4: `TestAutoHomeAllWorker::test_auto_home_passes_zeroed_axes_and_reports_each_result`
+- Criterion 5: `TestMotorTabAutoHome::test_a_large_home_drift_shows_one_warning_dialog_after_auto_home`
+- Additional coverage: `test_routine_sets_result_on_failure_and_exception`, `test_homing_worker_emits_result_before_done`, `test_auto_home_passes_zeroed_axes_and_collects_multiple_stall_warnings`, `test_single_axis_home_passes_zeroed_and_warns_after_logging`.
