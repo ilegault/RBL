@@ -1,6 +1,6 @@
 # 194: Guard: the app never writes `HV`
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -25,7 +25,7 @@ This guard passes on today's code, so it cannot fail on the base branch. That is
 
 ## Acceptance criteria
 
-- [ ] Test test_no_source_file_writes_hv in `tests/test_galil_protocol.py`: the scan above selects at least the three files `galil_driver.py`, `galil_workers.py` and `motor_tab.py`, and finds no match in any selected file. A string written in the test itself with the literal `"HV ,,,256"` does match the same regex, so the regex is proven able to fail. (no test: guard test, passes on base)
+- [x] Test test_no_source_file_writes_hv in `tests/test_galil_protocol.py`: the scan above selects at least the three files `galil_driver.py`, `galil_workers.py` and `motor_tab.py`, and finds no match in any selected file. A string written in the test itself with the literal `"HV ,,,256"` does match the same regex, so the regex is proven able to fail. (no test: guard test, passes on base)
 
 **What tests may fake:** nothing. It reads the real source tree.
 
@@ -43,3 +43,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_g
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16:** Added `test_no_source_file_writes_hv` to `tests/test_galil_protocol.py`. The test scans every `.py` file under `src/rbl/` containing `GalilController` or `galil_driver` (asserting at least `galil_driver.py`, `galil_workers.py`, and `motor_tab.py` are selected), verifies `re.compile(r"""["']HV[\s,{]""")` matches `"HV ,,,256"`, and asserts zero matches across all selected files (reporting `file:line` on failure). Proves the sole acceptance criterion; local gate and PR #269 CI (`lint` and `test (3.14)`) passed. Held for developer merge (`Auto-merge: no`).
