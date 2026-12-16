@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from rbl.config import hardware_config as SC
 from rbl.hardware import galil_workers
 from rbl.hardware.edge_return import EdgeReturnReading
 from rbl.hardware.galil_driver import GalilController
@@ -388,3 +389,86 @@ def test_sweep_cancel_stops_the_axis():
     assert readings == []
     move_idx = sim.calls.index(sweep_move)
     assert ("stop", ("A",)) in sim.calls[move_idx + 1:]
+
+
+def test_edge_return_records_the_stop_code_each_cycle():
+    sim_rev = SimGalil(trip_at=-3, release_at=6)
+    ok, msg, rev_readings = EdgeReturnRoutine(
+        sim_rev, "A", 58, cycles=2, out_counts=2000
+    ).run()
+    assert ok is True, msg
+    assert [r.stop_code for r in rev_readings] == [3, 3]
+    assert rev_readings == [EdgeReturnReading(-3, 6), EdgeReturnReading(-3, 6)]
+
+    sim_hm = SimGalil(
+        trip_at=-3, release_at=6, reverse_trip_at=-53, reverse_release_at=-44
+    )
+    ok, msg, hm_readings = EdgeReturnRoutine(
+        sim_hm, "A", 58, cycles=2, out_counts=2000
+    ).run()
+    assert ok is True, msg
+    assert [r.stop_code for r in hm_readings] == [10, 10]
+    assert hm_readings == [EdgeReturnReading(-3, 6), EdgeReturnReading(-3, 6)]
+
+
+def test_edge_return_stops_on_a_stall_and_flags_the_reading():
+    sim = SimGalil(trip_at=-3, release_at=6, slip_on_home={3: 5000})
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 58, cycles=5, out_counts=2000
+    ).run()
+
+    assert ok is False
+    assert len(readings) == 3
+    assert readings[0].stall is False
+    assert readings[1].stall is False
+    assert readings[2].stall is True
+    assert readings[2].stop_counts == readings[1].stop_counts - 5000
+    assert readings[2].edge_lo_counts is None
+    assert readings[2].edge_hi_counts is None
+    expected_msg = (
+        f"A: stall on cycle 3/5 — stop at {readings[2].stop_counts} cts, "
+        f"-5000 cts from the cycle before (over {SC.STALL_THRESHOLD_COUNTS}) — run stopped"
+    )
+    assert msg == expected_msg
+
+
+def test_a_stalled_cycle_moves_nothing_after_its_stop():
+    for creep_mode, sweep_step in (("step", 0), ("sweep", 3)):
+        sim = SimGalil(
+            trip_at=-3,
+            release_at=6,
+            slip_on_home={3: 5000},
+            sweep_counts_per_sample=sweep_step,
+        )
+
+        ok, _, readings = EdgeReturnRoutine(
+            sim, "A", 58, cycles=5, out_counts=2000, creep_mode=creep_mode
+        ).run()
+
+        assert ok is False
+        assert len(readings) == 3
+        home_indices = [i for i, c in enumerate(sim.calls) if c == ("home", ("A",))]
+        assert len(home_indices) == 3
+        after = [name for name, _ in sim.calls[home_indices[2] + 1 :]]
+        forbidden = {
+            "move_relative",
+            "sample_home_sweep",
+            "home",
+            "define_zero",
+            "define_encoder_zero",
+            "stop",
+        }
+        assert not (forbidden & set(after))
+
+
+def test_a_slip_under_the_threshold_is_not_a_stall():
+    sim = SimGalil(trip_at=-3, release_at=6, slip_on_home={3: 999})
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 58, cycles=5, out_counts=2000
+    ).run()
+
+    assert ok is True, msg
+    assert len(readings) == 5
+    assert all(r.stall is False for r in readings)

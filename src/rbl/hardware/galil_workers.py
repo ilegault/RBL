@@ -6,9 +6,10 @@ homing routine, and the all-axes automatic homing sequencer.
 Bare QThreads, not GUI widgets — moved out of motor_tab.py so they are
 testable and constructible without a widget, matching labjack_stream_worker.py.
 
-HOMING WITH HM AT 900 CPS (ADR 0010)
-------------------------------------
-Slit homing uses NEC's procedure (`docs/adr/0010-slits-homed-with-hm-as-nec-specifies.md`):
+HOMING WITH HM AT 900 CPS (ADR 0010, ADR 0012)
+----------------------------------------------
+Slit homing uses NEC's procedure (`docs/adr/0010-slits-homed-with-hm-as-nec-specifies.md`,
+amended by `docs/adr/0012-slits-homed-once-drift-measured-not-gated.md`):
 
   1. Pre-home move (`pre_home_move`): if the axis is sitting on its home switch
      or reverse limit (and not on the forward limit), move out
@@ -19,21 +20,27 @@ Slit homing uses NEC's procedure (`docs/adr/0010-slits-homed-with-hm-as-nec-spec
      (`_TD == _RP`), then read switches and `_SC`. Accept only home switch
      tripped with stop code in `HOME_ACCEPTED_STOP_CODES` (3 or 10).
 
-Homing runs two passes; if their stop positions agree within
-`HOME_STOP_AGREEMENT_COUNTS` (4 counts), zero is defined at pass 2's stop with
-`DP=0` and `DE=0`, and speed is restored to `DEFAULT_SPEED_COUNTS_PER_SEC`
-(1800 cps) in a `finally` block. `AxisHomeRoutine` is that sequence for one
-axis, and `AutoHomeAllWorker` runs it over all four axes on ONE thread so at
-most one axis is ever in motion and at most one command is ever on the wire.
+Homing runs one pass and defines zero at its stop with `DP=0` and `DE=0`:
+because zero is defined at that stop, any steps lost before the home switch
+stopped the axis never reach the zero (ADR 0012). Speed is always restored to
+`DEFAULT_SPEED_COUNTS_PER_SEC` (1800 cps) in a `finally` block. `AxisHomeRoutine`
+is that sequence for one axis, and `AutoHomeAllWorker` runs it over all four
+axes on ONE thread so at most one axis is ever in motion and at most one
+command is ever on the wire.
 
-EDGE_RETURN_TEST
+EDGE-RETURN TEST
 ----------------
 `EdgeReturnRoutine` measures repeatability on one axis at `approach_speed`:
 it runs `pre_home_move` once, then repeats N cycles of moving out `out_counts`
 (+counts) at `out_speed` (defaulting to `approach_speed` when `None`), running
-`HM` (`home_move`) at `approach_speed` to record the stop position, and
+`HM` (`home_move`) at `approach_speed` to record the stop position and stop code
+(read immediately at rest before creeping out moves the axis), and
 creeping out one count at a time to the release edge (`creep_to_release`). It
-never calls `define_zero` or `define_encoder_zero`.
+never calls `define_zero` or `define_encoder_zero`. If a cycle's stop position
+jumps by more than `STALL_THRESHOLD_COUNTS` from the cycle before, the routine
+flags that reading as a stall and returns immediately without creeping or
+moving the axis further, so a stalled jaw is never driven again unattended
+(ADR 0012 decision 8).
 
 STROKE TEST (ADR 0012 decision 7)
 ---------------------------------
@@ -145,44 +152,27 @@ class AxisHomeRoutine:
     # ---- The whole routine ---------------------------------------------------
 
     def run(self) -> tuple[bool, str]:
-        """Home this axis with two HM passes at 900 cps.
+        """Home this axis with one HM pass at 900 cps.
 
         Returns `(success, message)` — never raises. Runs `pre_home_move()`
-        then `home_move(900)` twice; if the two stop positions agree within
-        `HOME_STOP_AGREEMENT_COUNTS`, defines `DP=0` then `DE=0`. Always
-        restores the slit speed to `DEFAULT_SPEED_COUNTS_PER_SEC` in `finally`.
+        then one `home_move(900)`, reads `get_stop_code(axis)`, and defines
+        `DP=0` then `DE=0` at the stop. Always restores the slit speed to
+        `DEFAULT_SPEED_COUNTS_PER_SEC` in `finally`.
         """
         axis = self.axis
         try:
             ok, msg = self.pre_home_move()
             if not ok:
                 return False, msg
-            ok, msg, stop1 = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC)
-            if not ok or stop1 is None:
+            ok, msg, stop = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC)
+            if not ok or stop is None:
                 return False, msg
-            self._progress(f"{axis}: pass 1/2 — stopped at {stop1} cts")
-
-            if self._cancelled():
-                return False, f"{axis}: homing cancelled by user"
-
-            ok, msg = self.pre_home_move()
-            if not ok:
-                return False, msg
-            ok, msg, stop2 = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC)
-            if not ok or stop2 is None:
-                return False, msg
-            self._progress(f"{axis}: pass 2/2 — stopped at {stop2} cts")
-
-            if abs(stop2 - stop1) > SC.HOME_STOP_AGREEMENT_COUNTS:
-                return (
-                    False,
-                    f"{axis}: home stops disagree — pass 1 at {stop1} cts, "
-                    f"pass 2 at {stop2} cts (limit {SC.HOME_STOP_AGREEMENT_COUNTS}) — zero not set",
-                )
+            self._progress(f"{axis}: home pass — stopped at {stop} cts")
+            code = self.galil.get_stop_code(axis)
 
             self.galil.define_zero(axis)
             self.galil.define_encoder_zero(axis)
-            return True, f"{axis}: homed — stops {stop1}, {stop2} cts, DP=0 at pass 2"
+            return True, f"{axis}: homed — stop at {stop} cts (stop code {code}), DP=0"
         except Exception as e:
             return False, f"{axis}: homing error — {e}"
         finally:
@@ -713,6 +703,28 @@ class EdgeReturnRoutine:
                 ok, msg, stop = home.home_move(self.approach_speed)
                 if not ok or stop is None:
                     return False, msg, readings
+                stop_code = g.get_stop_code(axis)
+
+                if readings and is_stall(readings[-1].stop_counts, stop):
+                    prev_stop = readings[-1].stop_counts
+                    readings.append(
+                        EdgeReturnReading(
+                            stop,
+                            stop,
+                            edge_lo_counts=None,
+                            edge_hi_counts=None,
+                            ended_at=self._clock(),
+                            stop_code=stop_code,
+                            stall=True,
+                        )
+                    )
+                    return (
+                        False,
+                        f"{axis}: stall on cycle {k}/{self.cycles} — stop at {stop} cts, "
+                        f"{stop - prev_stop:+d} cts from the cycle before "
+                        f"(over {SC.STALL_THRESHOLD_COUNTS}) — run stopped",
+                        readings,
+                    )
 
                 if self.creep_mode == "sweep":
                     ok, msg, bracket = home.sweep_to_release(self.approach_speed)
@@ -734,6 +746,7 @@ class EdgeReturnRoutine:
                         edge_lo_counts=lo,
                         edge_hi_counts=hi,
                         ended_at=self._clock(),
+                        stop_code=stop_code,
                     )
                 )
                 self._progress(
