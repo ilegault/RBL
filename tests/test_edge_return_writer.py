@@ -143,3 +143,22 @@ def test_edge_return_csv_records_how_the_run_was_taken(tmp_path):
     ]
     assert rows[1][9:] == ["5", "6", "1800", "2000", "step", "", "2026-12-04T09:00:00", "completed"]
     assert rows[2][9:] == ["6", "7", "1800", "2000", "step", "", "2026-12-04T09:00:35", "completed"]
+
+
+def test_edge_return_csv_blanks_the_edge_cells_of_a_stall_row(tmp_path):
+    path = write_edge_return_csv(
+        "A",
+        [(900, [EdgeReturnReading(-12, 6), EdgeReturnReading(-5012, -5012, stall=True)])],
+        directory=tmp_path,
+        now=datetime(2026, 12, 16, 12, 0, 0),
+    )
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    assert rows[0]["edge_counts"] == "6"
+    assert rows[1]["stop_counts"] == "-5012"
+    assert rows[1]["stop_delta_from_first_counts"] == "-5000"
+    assert rows[1]["edge_counts"] == ""
+    assert rows[1]["edge_delta_from_first_counts"] == ""
+    assert rows[1]["edge_lo_counts"] == ""
+    assert rows[1]["edge_hi_counts"] == ""
