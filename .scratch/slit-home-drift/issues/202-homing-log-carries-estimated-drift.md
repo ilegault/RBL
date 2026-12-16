@@ -1,6 +1,6 @@
 # 202: The homing log carries the estimated drift and travel from before each home
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
