@@ -6,10 +6,12 @@ sent and replays scripted responses, so we can assert both the *exact command
 strings* the driver emits and that the ':'/'?'/TC1 protocol is parsed
 correctly — all without any hardware.
 """
+import re
 import socket
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 import pytest
 
@@ -482,3 +484,38 @@ def test_move_absolute_at_sends_sp_then_pa_then_bg():
     g = make_galil()
     g.move_absolute_at("C", 3653, 750)
     assert g.sock.sent == ["SP ,,750", "PA ,,3653", "BG C"]
+
+
+def test_no_source_file_writes_hv():
+    """Guard (ADR 0012 decision 10): no Galil source file writes HV.
+
+    Selects every .py file under src/rbl/ mentioning GalilController or
+    galil_driver so new Galil code is covered automatically while high-voltage
+    strings in unrelated tabs are excluded.
+    """
+    hv_write_re = re.compile(r"""["']HV[\s,{]""")
+    assert hv_write_re.search('"HV ,,,256"')
+
+    repo_root = Path(__file__).resolve().parents[1]
+    src_rbl = repo_root / "src" / "rbl"
+
+    selected: list[tuple[Path, str]] = []
+    for path in sorted(src_rbl.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "GalilController" in text or "galil_driver" in text:
+            selected.append((path, text))
+
+    selected_names = {path.name for path, _ in selected}
+    assert {"galil_driver.py", "galil_workers.py", "motor_tab.py"} <= selected_names
+
+    violations: list[str] = []
+    for path, text in selected:
+        rel = path.relative_to(repo_root).as_posix()
+        for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
+            if hv_write_re.search(line):
+                violations.append(f"{rel}:{lineno}: {line.strip()}")
+
+    assert violations == [], (
+        "Galil source file(s) must never build a command that writes HV "
+        "(ADR 0012 decision 10):\n" + "\n".join(violations)
+    )
