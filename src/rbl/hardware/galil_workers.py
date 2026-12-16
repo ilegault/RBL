@@ -29,8 +29,7 @@ clear at the stop, or home drift above `STALL_THRESHOLD_COUNTS`) on
 `HomeResult`; warnings never fail a home. Speed is always restored to
 `DEFAULT_SPEED_COUNTS_PER_SEC` (1800 cps) in a `finally` block. `AxisHomeRoutine`
 is that sequence for one axis, and `AutoHomeAllWorker` runs it over all four
-axes on ONE thread so at most one axis is ever in motion and at most one
-command is ever on the wire.
+axes — either in non-opposing pairs (A+C, then B+D) or one axis at a time.
 
 EDGE-RETURN TEST
 ----------------
@@ -55,6 +54,7 @@ the cycle before, then moves in until the reverse limit stops it
 (`reverse_stop_counts`) and checks for a reverse stall. It never calls `home`,
 `define_zero`, or `define_encoder_zero`.
 """
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -626,20 +626,20 @@ class HomingWorker(QThread):
         ).wait_idle(timeout)
 
 
-# ─── Auto-homing worker (all axes, one at a time) ─────────────────────────────
+# ─── Auto-homing worker (all axes, paired or one at a time) ──────────────────
 
 class AutoHomeAllWorker(QThread):
-    """Home every axis in turn with `HM` at 900 cps, on ONE thread.
+    """Home every axis with `HM` at 900 cps, either in pairs or sequentially.
 
     This is the answer to "eight clicks before I can start calibrating
     anything": one press homes the whole set while the operator works on
     another tab.
 
-    Strictly sequential, and that is the point rather than an implementation
-    detail. Axis N+1 is not touched until axis N has reported DP=0, so there
-    is never more than one axis moving, never more than one command in flight,
-    and a failure stops the sequence with the remaining axes untouched instead
-    of leaving four half-homed slits.
+    With `paired=False`, axes run strictly sequentially on one thread. With
+    `paired=True` (ADR 0012 decision 9), non-opposing jaws that cannot meet
+    (`EDGE_RETURN_PAIRS`: A+C, then B+D) run concurrently on per-axis threads,
+    sharing `GalilController.cmd`'s lock; if either axis in a pair fails and
+    `stop_on_failure` is True, the pair finishes and the next pair is skipped.
     """
     progress      = Signal(str)          # console line
     axis_started  = Signal(str)          # axis letter
@@ -649,18 +649,26 @@ class AutoHomeAllWorker(QThread):
 
     def __init__(self, galil: GalilController, axes=None, parent=None,
                  stop_on_failure: bool = True,
-                 zeroed_axes: frozenset[str] = frozenset()):
+                 zeroed_axes: frozenset[str] = frozenset(),
+                 paired: bool = False):
         super().__init__(parent)
         self.galil           = galil
         self.axes            = list(axes if axes is not None else SC.AXIS_LETTERS)
         self.stop_on_failure = stop_on_failure
         self.zeroed_axes     = frozenset(zeroed_axes)
+        self.paired          = bool(paired)
         self._cancelled      = False
 
     def cancel(self):
         self._cancelled = True
 
     def run(self):
+        if self.paired:
+            self._run_paired()
+        else:
+            self._run_sequential()
+
+    def _run_sequential(self):
         homed, failed, skipped = [], [], []
 
         for axis in self.axes:
@@ -693,6 +701,88 @@ class AutoHomeAllWorker(QThread):
 
         self.done.emit(not failed and not skipped,
                        self._summary(homed, failed, skipped))
+
+    def _pair_groups(self) -> list[list[str]]:
+        requested = set(self.axes)
+        groups: list[list[str]] = []
+        for pair in SC.EDGE_RETURN_PAIRS:
+            group = [a for a in pair if a in requested]
+            if group:
+                groups.append(group)
+        grouped = {a for g in groups for a in g}
+        for axis in self.axes:
+            if axis not in grouped:
+                groups.append([axis])
+        return groups
+
+    def _run_paired(self):
+        homed, failed, skipped = [], [], []
+        groups = self._pair_groups()
+        total = len(self.axes)
+
+        for group_idx, group in enumerate(groups):
+            if self._cancelled:
+                skipped = [a for g in groups[group_idx:] for a in g]
+                break
+
+            done_so_far = len(homed) + len(failed)
+            for offset, axis in enumerate(group, start=1):
+                slit = SC.AXIS_NAMES.get(axis, axis)
+                self.axis_started.emit(axis)
+                self.progress.emit(
+                    f"# Auto-home {done_so_far + offset}/{total}: "
+                    f"axis {axis} [{slit}] …"
+                )
+
+            routines: dict[str, AxisHomeRoutine] = {}
+            outcomes: dict[str, tuple[bool, str]] = {}
+
+            def _run_axis(ax: str, rt: AxisHomeRoutine) -> None:
+                outcomes[ax] = rt.run()
+
+            threads: list[threading.Thread] = []
+            for axis in group:
+                routine = AxisHomeRoutine(
+                    self.galil,
+                    axis,
+                    progress=self.progress.emit,
+                    cancelled=lambda: self._cancelled,
+                    zeroed=axis in self.zeroed_axes,
+                )
+                routines[axis] = routine
+                threads.append(
+                    threading.Thread(
+                        target=_run_axis,
+                        args=(axis, routine),
+                        name=f"auto-home-{axis}",
+                    )
+                )
+
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+            group_failed = False
+            for axis in group:
+                ok, msg = outcomes[axis]
+                self.axis_result.emit(axis, routines[axis].result)
+                self.progress.emit(f"{'✓' if ok else '✗'} {msg}")
+                self.axis_finished.emit(axis, ok, msg)
+                if ok:
+                    homed.append(axis)
+                else:
+                    failed.append(axis)
+                    group_failed = True
+
+            if group_failed and self.stop_on_failure:
+                skipped = [a for g in groups[group_idx + 1:] for a in g]
+                break
+
+        self.done.emit(
+            not failed and not skipped,
+            self._summary(homed, failed, skipped),
+        )
 
     def _summary(self, homed, failed, skipped) -> str:
         if self._cancelled:
