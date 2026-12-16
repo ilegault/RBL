@@ -26,6 +26,11 @@ class SimSlit:
         slip_on_home: dict[int, int] | None = None,
         pulse_lag_calls: int = 0,
         sweep_counts_per_sample: int = 0,
+        forward_trip_at: int | None = None,
+        forward_release_at: int | None = None,
+        decel_counts_per_sec2: int | None = None,
+        forward_soft_limit: int | None = None,
+        slip_on_move: dict[int, int] | None = None,
     ):
         self.phys = start_at
         self.offset = 0
@@ -35,9 +40,16 @@ class SimSlit:
         self.reverse_release_at = (
             release_at if reverse_release_at is None else reverse_release_at
         )
+        self.forward_trip_at = forward_trip_at
+        if forward_trip_at is not None and forward_release_at is None:
+            forward_release_at = forward_trip_at - 9
+        self.forward_release_at = forward_release_at
+        self.decel_counts_per_sec2 = decel_counts_per_sec2
+        self.forward_soft_limit = forward_soft_limit
         self.overshoot_per_100_cps = overshoot_per_100_cps
         self.slip_on_jog = dict(slip_on_jog) if slip_on_jog is not None else {}
         self.slip_on_home = dict(slip_on_home) if slip_on_home is not None else {}
+        self.slip_on_move = dict(slip_on_move) if slip_on_move is not None else {}
         self.pulse_lag_calls = pulse_lag_calls
         self.sweep_counts_per_sample = sweep_counts_per_sample
         self.pending_delta = 0
@@ -46,21 +58,50 @@ class SimSlit:
 
         self.home_tripped = self.phys <= self.trip_at
         self.reverse_tripped = self.phys <= self.reverse_trip_at
+        self.forward_tripped = (
+            self.forward_trip_at is not None and self.phys >= self.forward_trip_at
+        )
         self.deepest = self.phys
         self.zeroed_at: list[int] = []
         self.stop_code = 1
         self.speed = 0
         self._jog_count = 0
         self._home_count = 0
+        self._move_count = 0
 
     @property
     def rp(self) -> int:
         """Commanded position (_RP): physical position + controller offset + pending delta."""
         return self.phys + self.offset + self.pending_delta
 
+    def _decel_overshoot(self) -> int:
+        if self.decel_counts_per_sec2 is None:
+            return 0
+        return int(self.speed ** 2 / (2 * self.decel_counts_per_sec2))
+
     def _apply_delta(self, delta_counts: int) -> None:
         if delta_counts > 0:
-            self._step_by(delta_counts)
+            if self.forward_tripped:
+                raise GalilError("BG", "22 Begin not possible due to limit switch", 22)
+            if (
+                self.forward_trip_at is not None
+                or self.forward_soft_limit is not None
+                or self.decel_counts_per_sec2 is not None
+            ):
+                for i in range(delta_counts):
+                    self._step_by(1)
+                    hit_soft = (
+                        self.forward_soft_limit is not None
+                        and self.rp >= self.forward_soft_limit
+                    )
+                    if self.forward_tripped or hit_soft:
+                        remaining = delta_counts - (i + 1)
+                        for _ in range(min(self._decel_overshoot(), remaining)):
+                            self._step_by(1)
+                        self.stop_code = 2
+                        return
+            else:
+                self._step_by(delta_counts)
             self.stop_code = 1
             return
         if delta_counts == 0:
@@ -68,9 +109,12 @@ class SimSlit:
             return
         if self.reverse_tripped:
             raise GalilError("BG", "22 Begin not possible due to limit switch", 22)
-        for _ in range(abs(delta_counts)):
+        for i in range(abs(delta_counts)):
             self._step_by(-1)
             if self.reverse_tripped:
+                remaining = abs(delta_counts) - (i + 1)
+                for _ in range(min(self._decel_overshoot(), remaining)):
+                    self._step_by(-1)
                 self.stop_code = 3
                 return
         self.stop_code = 1
@@ -92,6 +136,15 @@ class SimSlit:
             self.reverse_tripped = True
         elif self.phys >= self.reverse_release_at:
             self.reverse_tripped = False
+
+        if self.forward_trip_at is not None:
+            if self.phys >= self.forward_trip_at:
+                self.forward_tripped = True
+            elif (
+                self.forward_release_at is not None
+                and self.phys <= self.forward_release_at
+            ):
+                self.forward_tripped = False
 
     def _step_by(self, delta: int) -> None:
         self.phys += delta
@@ -139,7 +192,7 @@ class SimGalil:
         self._record("get_switch_states", axis)
         s = self.slits[axis]
         return {
-            "forward_switch": False,
+            "forward_switch": s.forward_tripped,
             "reverse_switch": s.reverse_tripped,
             "home_switch": s.home_tripped,
         }
@@ -201,11 +254,14 @@ class SimGalil:
         s = self.slits[axis]
         if s.pending_delta:
             s._apply_pending()
+        if delta_counts > 0 and s.forward_tripped:
+            raise GalilError("BG", "22 Begin not possible due to limit switch", 22)
         if delta_counts < 0 and s.reverse_tripped:
             raise GalilError("BG", "22 Begin not possible due to limit switch", 22)
         if delta_counts == 0:
             s.stop_code = 1
             return
+        s._move_count += 1
         if delta_counts > 0 and s.sweep_counts_per_sample > 0:
             s._sweep_remaining = delta_counts
             return
@@ -214,6 +270,9 @@ class SimGalil:
             s._lag_remaining = s.pulse_lag_calls
             return
         s._apply_delta(delta_counts)
+        if s._move_count in s.slip_on_move:
+            slip = s.slip_on_move[s._move_count]
+            s.offset += slip if delta_counts > 0 else -slip
 
     def jog_start(self, axis: str, signed_speed: int) -> None:
         self._record("jog_start", axis, signed_speed)
