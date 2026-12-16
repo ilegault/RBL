@@ -47,8 +47,26 @@ controller's power-on zero is arbitrary). Homing and the edge-return test talk
 to the driver directly and are exempt: homing must be free to seek past
 where a stale zero used to be, and the edge-return test drives to a slit edge
 without redefining zero.
+
+ESTIMATED DRIFT
+---------------
+Each axis owns an `EstimatedDrift` accumulator (`rbl.hardware.estimated_drift`)
+that tracks how far the jaw may have drifted from commanded zero using the
+calibrated slip rates in `rbl.config.slit_calibration`.  It is fed from the
+Galil's commanded position (`get_position` when a move or jog starts, and
+`pos` from the poll snapshot once the axis comes to rest) rather than the
+requested target distance, so a move cut short by Stop, a jog released early,
+or a limit trip records the counts the controller actually sent.
+
+An axis's estimate is unknown (`None`) whenever the axis is not zeroed (app
+start, reconnect, E-stop, stall), when a motion runs at a speed other than
+the default 1800 cps or lacks a slip rate in config, or when `ingest_motor_poll`
+observes a position change with no motion started via `note_motion_started`
+(such as a home, an edge-return or stroke run, or a manual console command).
 """
 from rbl.config import hardware_config as SC
+from rbl.config import slit_calibration
+from rbl.hardware.estimated_drift import DriftEstimate, EstimatedDrift
 from rbl.hardware.galil_driver import GalilController
 from rbl.state.snapshots import AxisSnapshot, MotorState
 
@@ -74,18 +92,62 @@ class MotorControlMixin:
         self._home_approach_speed_cps: int = SC.HOME_APPROACH_SPEED_COUNTS_PER_SEC
         # Axes whose zero has been defined since the last connect / E-stop.
         self._zeroed_axes: set[str] = set()
+        # Per-axis estimated-drift accumulator and commanded-motion tracker.
+        self._estimated_drift: dict[str, EstimatedDrift] = {
+            a: EstimatedDrift(a, slit_calibration.SLIP_RATES)
+            for a in SC.AXIS_LETTERS
+        }
+        self._drift_baseline: dict[str, int | None] = {
+            a: None for a in SC.AXIS_LETTERS
+        }
+        self._pending_motion: dict[str, tuple[int, int, bool] | None] = {
+            a: None for a in SC.AXIS_LETTERS
+        }
+        self._rehome_threshold_mm: float = SC.REHOME_THRESHOLD_MM_DEFAULT
 
     def mark_zeroed(self, axis_letter: str) -> None:
         self._zeroed_axes.add(axis_letter)
+        self._estimated_drift[axis_letter].reset()
+        self._drift_baseline[axis_letter] = None
+        self._pending_motion[axis_letter] = None
 
     def clear_zeroed(self) -> None:
         self._zeroed_axes.clear()
+        for axis_letter in SC.AXIS_LETTERS:
+            self._estimated_drift[axis_letter].invalidate()
+            self._drift_baseline[axis_letter] = None
+            self._pending_motion[axis_letter] = None
 
     def is_zeroed(self, axis_letter: str) -> bool:
         return axis_letter in self._zeroed_axes
 
     def all_zeroed(self) -> bool:
         return all(a in self._zeroed_axes for a in SC.AXIS_LETTERS)
+
+    def rehome_threshold_mm(self) -> float:
+        return self._rehome_threshold_mm
+
+    def set_rehome_threshold_mm(self, mm: float) -> None:
+        self._rehome_threshold_mm = float(mm)
+
+    def estimated_drift(self, axis_letter: str) -> DriftEstimate | None:
+        if not self.is_zeroed(axis_letter):
+            return None
+        return self._estimated_drift[axis_letter].estimate()
+
+    def drift_travel(self, axis_letter: str) -> dict[tuple[int, str], int]:
+        return self._estimated_drift[axis_letter].travel()
+
+    def note_motion_started(self, axis_letter: str, speed_cps: int) -> None:
+        """Record the commanded start of an operator move or jog for drift tracking."""
+        pos = int(self.galil.get_position(axis_letter))
+        pending = self._pending_motion[axis_letter]
+        if pending is not None:
+            start_pos, prev_speed, _seen = pending
+            self._estimated_drift[axis_letter].feed(pos - start_pos, prev_speed)
+            self._pending_motion[axis_letter] = None
+            self._drift_baseline[axis_letter] = pos
+        self._pending_motion[axis_letter] = (pos, int(speed_cps), False)
 
     def slit_speed_cps(self, axis_letter: str) -> int:
         return self._slit_speed_cps[axis_letter]
@@ -130,8 +192,13 @@ class MotorControlMixin:
         driver, when the move is below the floor of a zeroed axis."""
         if self._refuse_below_floor(axis_letter, counts):
             return False
-        self.galil.move_absolute_at(axis_letter, counts,
-                                    self.slit_speed_cps(axis_letter))
+        speed = self.slit_speed_cps(axis_letter)
+        self.note_motion_started(axis_letter, speed)
+        try:
+            self.galil.move_absolute_at(axis_letter, counts, speed)
+        except Exception:
+            self._pending_motion[axis_letter] = None
+            raise
         return True
 
     # ---- Ingestion ------------------------------------------------------------
@@ -142,12 +209,29 @@ class MotorControlMixin:
         axes = {}
         edges = {}
         for axis_letter, st in snapshot.items():
+            pos = int(st["pos"])
+            moving = bool(st["moving"])
+            pending = self._pending_motion[axis_letter]
+            if pending is not None:
+                start_pos, speed_cps, seen_moving = pending
+                if moving:
+                    self._pending_motion[axis_letter] = (start_pos, speed_cps, True)
+                elif seen_moving or pos != start_pos:
+                    self._estimated_drift[axis_letter].feed(pos - start_pos, speed_cps)
+                    self._pending_motion[axis_letter] = None
+                    self._drift_baseline[axis_letter] = pos
+            else:
+                baseline = self._drift_baseline[axis_letter]
+                if baseline is not None and pos != baseline:
+                    self._estimated_drift[axis_letter].invalidate()
+                self._drift_baseline[axis_letter] = pos
+
             slit = SC.AXIS_NAMES[axis_letter]
-            pos_mm = SC.counts_to_mm(axis_letter, st["pos"])
+            pos_mm = SC.counts_to_mm(axis_letter, pos)
             axes[slit] = AxisSnapshot(
-                pos_counts=st["pos"],
+                pos_counts=pos,
                 pos_mm=pos_mm,
-                moving=st["moving"],
+                moving=moving,
                 enabled=st.get("enabled", True),
                 switches=st["switches"],
                 zeroed=self.is_zeroed(axis_letter),
@@ -161,6 +245,9 @@ class MotorControlMixin:
 
     def motors_disconnected(self):
         self._slit_edges_mm = {}
+        for axis_letter in SC.AXIS_LETTERS:
+            self._pending_motion[axis_letter] = None
+            self._drift_baseline[axis_letter] = None
         self.motors_changed.emit(MotorState(connected=False, zeroed=False, axes={}))
 
     # ---- Command surface ------------------------------------------------------
