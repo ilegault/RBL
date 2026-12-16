@@ -509,7 +509,7 @@ class TestHomingWorker:
         results = []
         hw.done.connect(lambda ok, msg: results.append((ok, msg)))
         hw.run()                              # synchronous (same-thread)
-        assert len([c for c in sim.calls if c[0] == "home"]) == 2
+        assert len([c for c in sim.calls if c[0] == "home"]) == 1
         assert not [c for c in sim.calls if c[0] == "jog_start"]
         assert sim.slits["A"].zeroed_at == [-12]
         assert results and results[0][0] is True

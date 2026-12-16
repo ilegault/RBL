@@ -131,10 +131,10 @@ HOME_APPROACH_SPEED_MAX_COUNTS_PER_SEC = 2000
 HOME_CREEP_STEP_COUNTS             = 1    # ADR 0009: single-count step out to read release at rest
 HOME_CREEP_MAX_COUNTS              = 400  # ADR 0009: fail with "check the sensor" if unreleased
 
-# HM homing (ADR 0010): NEC's procedure — pre-home move if on switch, then HM at 900 cps twice.
+# HM homing (ADR 0010, ADR 0012): NEC's procedure — pre-home move if on switch,
+# then one HM pass at 900 cps.
 HOMING_SPEED_COUNTS_PER_SEC = 900  # ADR 0010: fixed NEC homing speed (SP 900)
 PRE_HOME_MOVE_COUNTS = 2000  # ADR 0010: pre-home move off switch (PR 2000)
-HOME_STOP_AGREEMENT_COUNTS = 4  # ADR 0010: max gap between two HM stop positions
 HOME_ACCEPTED_STOP_CODES = (3, 10)  # ADR 0010: reverse limit (3) or HM end (10)
 
 # Switch map measurement (ADR 0009): step slowly in through the home switch and
