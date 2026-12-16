@@ -1,6 +1,6 @@
 # 198: Stroke runs on the Stepper Motors tab and in the test queue
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
