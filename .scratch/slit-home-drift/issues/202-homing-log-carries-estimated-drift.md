@@ -1,0 +1,47 @@
+# 202: The homing log carries the estimated drift and travel from before each home
+
+**Status:** ready-for-agent
+
+**Runner:** any
+
+**Auto-merge:** yes
+
+**Blocked by:** 190 (the homing log), 201 (`Beamline.estimated_drift`, `drift_travel`)
+
+**Spec:** `.scratch/slit-home-drift/spec.md` (user story 9; Implementation Decisions: "Homing log")
+**Binding:** `docs/adr/0012-slits-homed-once-drift-measured-not-gated.md` (decisions 3 and 6), `docs/adr/0001-tests-first-and-no-muted-failures.md`
+
+**Read first:** `src/rbl/services/homing_log_writer.py` (`HomingLogRow`), `src/rbl/hardware/estimated_drift.py` (`format_travel`), `src/rbl/state/motor_control.py` (`estimated_drift`, `drift_travel`, `is_zeroed`, and how a home's own motion makes the estimate unknown), `src/rbl/gui/motor_tab.py` (`AxisControls._start_homing` and its result handler, `MotorTab._start_auto_home` and its `axis_result` handler), `tests/test_auto_home.py` (ticket 190's homing-log tests).
+
+## What to build
+
+Glossary terms: **Home drift**, **Estimated drift** (`CONTEXT.md`).
+
+Each homing log row lets the developer compare measured drift (home drift) with predicted drift (estimated drift). The prediction must be the one from **before** the home moved the axis. The home's own motion makes the live estimate unknown (ticket 201, step 3), and success then resets it to zero, so reading it when the result arrives is always wrong.
+
+1. `Beamline.drift_snapshot(axis) -> tuple[DriftEstimate | None, str]` returns `(self.estimated_drift(axis), format_travel(self.drift_travel(axis)) if self.is_zeroed(axis) else "")`.
+2. `AxisControls._start_homing` takes `self.beamline.drift_snapshot(self.axis)` before it starts the worker and keeps it until that home's result. `MotorTab._start_auto_home` takes a snapshot of every axis it will home before it starts the worker.
+3. The homing log row for that home fills in `estimated_drift_counts = round(est.counts)`, `estimated_drift_spread_counts = round(est.spread_counts)` (both `None` when the estimate is `None`) and `travel_since_zero` from the snapshot.
+
+## Acceptance criteria
+
+- [ ] Test `test_homing_log_row_carries_the_estimate_from_before_the_home` in `tests/test_auto_home.py` (`paths.HOMING_DIR` is `tmp_path`; the panel's `HomingWorker` a fake that emits `result` then `done` when told; `tab.beamline.drift_snapshot` **not** faked): A is zeroed, and its estimate is built by feeding the real accumulator (rates `("A", 1800, "out"): SlipRate(0.00104, 0.00022, ...)` and `("A", 1800, "in"): SlipRate(-0.0005, 0.0001, ...)`, moves of +10000 then -4000 at 1800 through `move_axis_counts` and polls) so it reads `DriftEstimate(approx(12.4), approx(2.6))` with travel `{(1800, "out"): 10000, (1800, "in"): 4000}`. A home starts. Then, before the result, a poll moves A (making the live estimate unknown). Then the result arrives. The row's cells are `estimated_drift_counts` `"12"`, `estimated_drift_spread_counts` `"3"` and `travel_since_zero` `"1800 out 10000; 1800 in 4000"`.
+- [ ] Test `test_homing_log_row_is_blank_for_an_axis_that_was_not_zeroed` in `tests/test_auto_home.py`: a home of an axis that was not zeroed writes empty estimate, spread and travel cells.
+- [ ] Test `test_auto_home_log_rows_use_estimates_taken_at_the_start` in `tests/test_auto_home.py` (the tab's auto-home worker driven by hand): with A zeroed and estimated at 12.4 when Auto-Home starts, and A's live estimate changed before A's `axis_result` arrives, A's row still holds `"12"`.
+
+**What tests may fake:** the homing workers (real signal signatures), the Galil (MagicMock), `slit_calibration.SLIP_RATES` (monkeypatched dict), `paths.HOMING_DIR`. `Beamline`, `EstimatedDrift`, the writer and the CSV on disk are real.
+
+**Out of scope:** changing the homing log columns; comparing measured and estimated drift in the app (the developer does that from the CSV).
+
+## Gate
+
+```
+ruff check .
+python scripts/check_tests_first.py
+python tools/type_gate.py
+pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_auto_home.py tests/test_homing_log_writer.py tests/test_estimated_drift_wiring.py
+```
+
+Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
+
+## Comments
