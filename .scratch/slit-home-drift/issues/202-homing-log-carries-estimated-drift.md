@@ -1,6 +1,6 @@
 # 202: The homing log carries the estimated drift and travel from before each home
 
-**Status:** done
+**Status:** blocked
 
 **Runner:** any
 
@@ -55,4 +55,17 @@ Run pytest on the touched test files only (implement-ticket-parallel, section 4)
   - Criterion 2 proved by `tests/test_auto_home.py::TestHomeButton::test_homing_log_row_is_blank_for_an_axis_that_was_not_zeroed`.
   - Criterion 3 proved by `tests/test_auto_home.py::TestMotorTabAutoHome::test_auto_home_log_rows_use_estimates_taken_at_the_start`.
   - Additional unit coverage in `tests/test_estimated_drift_wiring.py::test_drift_snapshot_returns_estimate_and_formatted_travel_when_zeroed`.
-  - PR #280 CI (`lint`, `test (3.14)`) passed.
+  - PR #280 CI (`lint`, `test (3.14)`) passed on commit `c83af07` (run `49929197412`).
+
+### 2026-12-16 — Blocked on unrelated CI failure after `done` commit (`3d9c94b`)
+- After ticking the criteria and pushing `202: done` (`3d9c94b`, which only modified this ticket file), CI `lint` passed, while `test (3.14)` failed twice in a row (run `49929928553`, original and rerun) in an unrelated test file (`tests/test_faraday_cup_tab.py`), which passes locally (`13 passed`).
+- Quoted from `gh run view 49929928553 --log-failed`:
+  ```
+  Fatal Python error: Aborted
+  Current thread 0x00000ff0 (most recent call first):
+    File "D:\a\RBL\RBL\tests\test_faraday_cup_tab.py", line 83 in tab_after_connect_failure
+    File "D:\a\RBL\RBL\tests\test_faraday_cup_tab.py", line 153 in test_successful_connect_clears_failure_reason
+  FAILED tests/test_faraday_cup_tab.py::TestFaradayCupTabRendersCurrent::test_successful_connect_clears_failure_reason - worker 'gw0' crashed while running 'tests/test_faraday_cup_tab.py::TestFaradayCupTabRendersCurrent::test_successful_connect_clears_failure_reason'
+  ```
+- **What we concluded / changed:** All ticket 202 implementation and tests (`c83af07`) are complete and passed all local gate checks (`ruff`, `check_tests_first.py`, `type_gate.py`, 62 tests in `test_auto_home.py`, `test_homing_log_writer.py`, `test_estimated_drift_wiring.py`) as well as CI run `49929197412`. Because the failure is a Qt/Python 3.14 worker abort in `tests/test_faraday_cup_tab.py` unrelated to ticket 202's diff, no code changes were made to work around it (`AGENTS.md`: "A red check you did not cause is not yours to fix silently").
+- **Human decision needed:** Decide whether to re-run CI / investigate the `tests/test_faraday_cup_tab.py` worker abort separately, then set status back to `done` and mark PR #280 ready for review/merge.
