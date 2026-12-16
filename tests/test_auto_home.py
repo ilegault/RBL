@@ -468,6 +468,49 @@ class TestMotorTabAutoHome:
             "S2\n\nD: third reason",
         )]
 
+    def test_connect_logs_hv_for_every_axis(self, tab, monkeypatch):
+        from rbl.gui import motor_tab as mt
+        from rbl.hardware.galil_driver import GalilError
+
+        class FakePollWorker:
+            def __init__(self, galil, period_s=0.2):
+                self.state = MagicMock()
+                self.warning = MagicMock()
+                self.error = MagicMock()
+                self.started = False
+
+            def start(self):
+                self.started = True
+
+        monkeypatch.setattr(mt, "GalilPollWorker", FakePollWorker)
+        tab.btn_connect.click()  # disconnect via public UI so buttons start disabled
+        assert not tab.btn_auto_home_seq.isEnabled()
+        tab.galil.connected = False
+        tab.galil.model_info.return_value = "DMC4103"
+        tab.galil.get_soft_limits.return_value = {
+            "forward_counts": 500000,
+            "back_counts": -500000,
+        }
+
+        def fake_hv(axis: str) -> int:
+            if axis == "C":
+                raise GalilError("MG _HVC", "16 Command error")
+            return 256
+
+        tab.galil.get_home_velocity.side_effect = fake_hv
+
+        tab.btn_connect.click()  # triggers _do_connect()
+
+        lines = [
+            ln.split("] ", 1)[1] if ln.startswith("[") and "] " in ln else ln
+            for ln in tab.console.toPlainText().splitlines()
+        ]
+        for axis in ("A", "B", "D"):
+            assert f"# {axis} _HV = 256 cps (HM second-stage speed; read only)" in lines
+        assert any(line.startswith("! _HV for C:") for line in lines)
+        assert tab.btn_auto_home_seq.isEnabled()
+        assert tab.lbl_conn_status.text() == "● Connected"
+
 
 class TestHmHoming:
     """NEC's HM homing procedure (ADR 0010, ADR 0012): pre-home move if on

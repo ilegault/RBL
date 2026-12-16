@@ -33,7 +33,8 @@ EDGE-RETURN TEST
 `EdgeReturnRoutine` measures repeatability on one axis at `approach_speed`:
 it runs `pre_home_move` once, then repeats N cycles of moving out `out_counts`
 (+counts) at `out_speed` (defaulting to `approach_speed` when `None`), running
-`HM` (`home_move`) at `approach_speed` to record the stop position, and
+`HM` (`home_move`) at `approach_speed` to record the stop position and stop code
+(read immediately at rest before creeping out moves the axis), and
 creeping out one count at a time to the release edge (`creep_to_release`). It
 never calls `define_zero` or `define_encoder_zero`.
 """
@@ -687,6 +688,7 @@ class EdgeReturnRoutine:
                 ok, msg, stop = home.home_move(self.approach_speed)
                 if not ok or stop is None:
                     return False, msg, readings
+                stop_code = g.get_stop_code(axis)
 
                 if self.creep_mode == "sweep":
                     ok, msg, bracket = home.sweep_to_release(self.approach_speed)
@@ -708,6 +710,7 @@ class EdgeReturnRoutine:
                         edge_lo_counts=lo,
                         edge_hi_counts=hi,
                         ended_at=self._clock(),
+                        stop_code=stop_code,
                     )
                 )
                 self._progress(

@@ -20,14 +20,14 @@ def test_edge_return_csv_rows(tmp_path):
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == (
         "axis,slit,pass_speed_cps,cycle,stop_counts,"
-        "stop_delta_from_first_counts,edge_counts,edge_delta_from_first_counts,"
+        "stop_delta_from_first_counts,stop_code,edge_counts,edge_delta_from_first_counts,"
         "edge_lo_counts,edge_hi_counts,out_speed_cps,out_counts,"
         "creep_mode,paired_axis,cycle_end_time,run_end_reason"
     )
     assert lines[1:] == [
-        "C,Y+,225,1,95,0,100,0,,,,,step,,,",
-        "C,Y+,225,2,97,2,102,2,,,,,step,,,",
-        "C,Y+,58,1,96,0,101,0,,,,,step,,,",
+        "C,Y+,225,1,95,0,,100,0,,,,,step,,,",
+        "C,Y+,225,2,97,2,,102,2,,,,,step,,,",
+        "C,Y+,58,1,96,0,,101,0,,,,,step,,,",
     ]
 
 
@@ -56,6 +56,7 @@ def test_edge_return_csv_has_stop_and_edge_columns(tmp_path):
         "cycle",
         "stop_counts",
         "stop_delta_from_first_counts",
+        "stop_code",
         "edge_counts",
         "edge_delta_from_first_counts",
         "edge_lo_counts",
@@ -70,13 +71,27 @@ def test_edge_return_csv_has_stop_and_edge_columns(tmp_path):
     assert CSV_COLUMNS == expected_cols
     assert lines[0].split(",") == expected_cols
     assert lines[1:] == [
-        "A,X+,600,1,-9,0,6,0,,,,,step,,,",
-        "A,X+,600,2,-17,-8,-2,-8,,,,,step,,,",
-        "A,X+,600,3,-16,-7,0,-6,,,,,step,,,",
-        "A,X+,900,1,-12,0,5,0,,,,,step,,,",
-        "A,X+,900,2,-12,0,6,1,,,,,step,,,",
-        "A,X+,900,3,-11,1,5,0,,,,,step,,,",
+        "A,X+,600,1,-9,0,,6,0,,,,,step,,,",
+        "A,X+,600,2,-17,-8,,-2,-8,,,,,step,,,",
+        "A,X+,600,3,-16,-7,,0,-6,,,,,step,,,",
+        "A,X+,900,1,-12,0,,5,0,,,,,step,,,",
+        "A,X+,900,2,-12,0,,6,1,,,,,step,,,",
+        "A,X+,900,3,-11,1,,5,0,,,,,step,,,",
     ]
+
+
+def test_edge_return_csv_writes_the_stop_code(tmp_path):
+    path = write_edge_return_csv(
+        "D",
+        [(900, [EdgeReturnReading(-12, 5, stop_code=10), EdgeReturnReading(-12, 5)])],
+        directory=tmp_path,
+        now=datetime(2026, 12, 16, 10, 0, 0),
+    )
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    assert rows[0]["stop_code"] == "10"
+    assert rows[1]["stop_code"] == ""
 
 
 def test_edge_return_csv_records_how_the_run_was_taken(tmp_path):
@@ -114,6 +129,7 @@ def test_edge_return_csv_records_how_the_run_was_taken(tmp_path):
         "cycle",
         "stop_counts",
         "stop_delta_from_first_counts",
+        "stop_code",
         "edge_counts",
         "edge_delta_from_first_counts",
         "edge_lo_counts",
@@ -125,5 +141,5 @@ def test_edge_return_csv_records_how_the_run_was_taken(tmp_path):
         "cycle_end_time",
         "run_end_reason",
     ]
-    assert rows[1][8:] == ["5", "6", "1800", "2000", "step", "", "2026-12-04T09:00:00", "completed"]
-    assert rows[2][8:] == ["6", "7", "1800", "2000", "step", "", "2026-12-04T09:00:35", "completed"]
+    assert rows[1][9:] == ["5", "6", "1800", "2000", "step", "", "2026-12-04T09:00:00", "completed"]
+    assert rows[2][9:] == ["6", "7", "1800", "2000", "step", "", "2026-12-04T09:00:35", "completed"]

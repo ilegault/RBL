@@ -1,6 +1,6 @@
 # 193: Stop codes on the edge-return record, and `_HV` logged on connect
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -25,11 +25,11 @@ The D two-position stop needs explaining. It ends either on the reverse limit (s
 
 ## Acceptance criteria
 
-- [ ] Test `test_edge_return_records_the_stop_code_each_cycle` in `tests/test_edge_return_routine.py`: on `SimGalil(trip_at=-3, release_at=6)`, a 2-cycle run gives readings whose `stop_code` is 3 on both. On `SimGalil(trip_at=-3, release_at=6, reverse_trip_at=-53, reverse_release_at=-44)` it is 10 on both. The existing equality assertions on readings still hold (`stop_code` is `compare=False`).
-- [ ] Test `test_edge_return_csv_has_stop_and_edge_columns` in `tests/test_edge_return_writer.py` (rewrites it in place; keep the assert count): `expected_cols` has `"stop_code"` after `"stop_delta_from_first_counts"`, and the data lines carry an empty `stop_code` cell for readings without one.
-- [ ] Test `test_edge_return_csv_writes_the_stop_code` in `tests/test_edge_return_writer.py`: a reading built with `stop_code=10` reads back with `"10"` in the `stop_code` column (read with `csv.DictReader`).
-- [ ] Test `test_get_home_velocity_queries_hv` in `tests/test_galil_protocol.py`: `make_galil({"MG _HVB": "256.0000"}).get_home_velocity("B")` returns `256`, and the socket sent exactly `["MG _HVB"]`.
-- [ ] Test `test_connect_logs_hv_for_every_axis` in `tests/test_auto_home.py` (through the existing `tab` fixture, whose `tab.galil` is a MagicMock; `motor_tab.GalilPollWorker` monkeypatched to an inert fake; the galil a MagicMock whose `get_home_velocity` returns 256 for A, B, D and raises `GalilError` for C): after `_do_connect()`, the console holds `# A _HV = 256 cps (HM second-stage speed; read only)` and the same for B and D, plus one line starting `! _HV for C:`. The connect still finished (`_set_buttons_connected(True)` took effect).
+- [x] Test `test_edge_return_records_the_stop_code_each_cycle` in `tests/test_edge_return_routine.py`: on `SimGalil(trip_at=-3, release_at=6)`, a 2-cycle run gives readings whose `stop_code` is 3 on both. On `SimGalil(trip_at=-3, release_at=6, reverse_trip_at=-53, reverse_release_at=-44)` it is 10 on both. The existing equality assertions on readings still hold (`stop_code` is `compare=False`).
+- [x] Test `test_edge_return_csv_has_stop_and_edge_columns` in `tests/test_edge_return_writer.py` (rewrites it in place; keep the assert count): `expected_cols` has `"stop_code"` after `"stop_delta_from_first_counts"`, and the data lines carry an empty `stop_code` cell for readings without one.
+- [x] Test `test_edge_return_csv_writes_the_stop_code` in `tests/test_edge_return_writer.py`: a reading built with `stop_code=10` reads back with `"10"` in the `stop_code` column (read with `csv.DictReader`).
+- [x] Test `test_get_home_velocity_queries_hv` in `tests/test_galil_protocol.py`: `make_galil({"MG _HVB": "256.0000"}).get_home_velocity("B")` returns `256`, and the socket sent exactly `["MG _HVB"]`.
+- [x] Test `test_connect_logs_hv_for_every_axis` in `tests/test_auto_home.py` (through the existing `tab` fixture, whose `tab.galil` is a MagicMock; `motor_tab.GalilPollWorker` monkeypatched to an inert fake; the galil a MagicMock whose `get_home_velocity` returns 256 for A, B, D and raises `GalilError` for C): after `_do_connect()`, the console holds `# A _HV = 256 cps (HM second-stage speed; read only)` and the same for B and D, plus one line starting `! _HV for C:`. The connect still finished (`_set_buttons_connected(True)` took effect).
 
 **What tests may fake:** the Galil (`SimGalil`, `FakeGalilSocket` via `make_galil`, a MagicMock for the tab), `GalilPollWorker`. The routine, the writer, the driver's `get_home_velocity` and `MotorTab._do_connect` are real.
 
@@ -47,3 +47,17 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16:** Implemented and verified on PR #267 (`lint` and `test (3.14)` green).
+  - **Built:**
+    - `EdgeReturnReading.stop_code` (`int | None = field(default=None, compare=False)`) in `src/rbl/hardware/edge_return.py`.
+    - `EdgeReturnRoutine.run` (`src/rbl/hardware/galil_workers.py`) reads `g.get_stop_code(axis)` immediately after `home_move` returns a stop (while still at rest before creeping out) and stores it on each cycle's `EdgeReturnReading`.
+    - `edge_return_writer.CSV_COLUMNS` and `write_edge_return_csv` (`src/rbl/services/edge_return_writer.py`) record `"stop_code"` right after `"stop_delta_from_first_counts"`, left empty when `stop_code is None`.
+    - `GalilController.get_home_velocity` (`src/rbl/hardware/galil_driver.py`) queries `MG _HV{axis}` (read-only per ADR 0012 decision 10).
+    - `MotorTab._do_connect` (`src/rbl/gui/motor_tab.py`) queries and logs `_HV` per axis in `SC.AXIS_LETTERS`, logging `! _HV for {axis}: {e}` on exception without interrupting the remaining axes or connect.
+  - **Proving tests:**
+    - Criterion 1: `tests/test_edge_return_routine.py::test_edge_return_records_the_stop_code_each_cycle`
+    - Criterion 2: `tests/test_edge_return_writer.py::test_edge_return_csv_has_stop_and_edge_columns`
+    - Criterion 3: `tests/test_edge_return_writer.py::test_edge_return_csv_writes_the_stop_code`
+    - Criterion 4: `tests/test_galil_protocol.py::TestReads::test_get_home_velocity_queries_hv`
+    - Criterion 5: `tests/test_auto_home.py::TestMotorTabAutoHome::test_connect_logs_hv_for_every_axis` (drives `MotorTab._do_connect()` through `tab.btn_connect.click()` so no private-attribute access is added to the Qt test ratchet).

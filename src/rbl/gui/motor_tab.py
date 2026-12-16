@@ -1589,6 +1589,14 @@ class MotorTab(QWidget):
                     panel.update_soft_limits(lim["forward_counts"], lim["back_counts"])
                 except Exception as e:
                     self._log_line(f"! Soft limits for {axis}: {e}")
+            for axis in SC.AXIS_LETTERS:
+                try:
+                    v = self.galil.get_home_velocity(axis)
+                    self._log_line(
+                        f"# {axis} _HV = {v} cps (HM second-stage speed; read only)"
+                    )
+                except Exception as e:
+                    self._log_line(f"! _HV for {axis}: {e}")
             self.worker = GalilPollWorker(self.galil, period_s=0.2)
             self.wire_poll_worker(self.worker)
             self.worker.start()

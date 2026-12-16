@@ -388,3 +388,23 @@ def test_sweep_cancel_stops_the_axis():
     assert readings == []
     move_idx = sim.calls.index(sweep_move)
     assert ("stop", ("A",)) in sim.calls[move_idx + 1:]
+
+
+def test_edge_return_records_the_stop_code_each_cycle():
+    sim_rev = SimGalil(trip_at=-3, release_at=6)
+    ok, msg, rev_readings = EdgeReturnRoutine(
+        sim_rev, "A", 58, cycles=2, out_counts=2000
+    ).run()
+    assert ok is True, msg
+    assert [r.stop_code for r in rev_readings] == [3, 3]
+    assert rev_readings == [EdgeReturnReading(-3, 6), EdgeReturnReading(-3, 6)]
+
+    sim_hm = SimGalil(
+        trip_at=-3, release_at=6, reverse_trip_at=-53, reverse_release_at=-44
+    )
+    ok, msg, hm_readings = EdgeReturnRoutine(
+        sim_hm, "A", 58, cycles=2, out_counts=2000
+    ).run()
+    assert ok is True, msg
+    assert [r.stop_code for r in hm_readings] == [10, 10]
+    assert hm_readings == [EdgeReturnReading(-3, 6), EdgeReturnReading(-3, 6)]
