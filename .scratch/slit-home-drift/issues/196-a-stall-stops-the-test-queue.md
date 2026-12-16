@@ -1,6 +1,6 @@
 # 196: A stall stops the run, its partner and the queue
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
