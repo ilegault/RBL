@@ -1,6 +1,6 @@
 # 196: A stall stops the run, its partner and the queue
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -32,11 +32,11 @@ The developer runs long queues unattended. A stall must stop everything on that 
 
 ## Acceptance criteria
 
-- [ ] Test `test_run_stalled_reads_the_last_reading` in `tests/test_edge_return_queue.py`: `run_stalled([])` is `False`. A list ending in an `EdgeReturnReading(..., stall=True)` is `True`. A list whose stalled reading is not last is `False`. A list of plain objects without a `stall` attribute is `False`.
-- [ ] Test `test_a_stall_stops_the_partner_and_the_queue` in `tests/test_edge_return_tab.py` (deferred fake workers): a queue of rows `AC`, `B` runs. Worker A finishes with `ok=False`, readings ending in a stall reading. Worker C is then cancelled, `tab.galil.stop` was called with `"C"`, and C finishing (cancelled) starts no worker for B. The console holds `# Queue stopped by a stall: 1 ran, 1 not started`, and `btn_edge_queue_run` reads `"Run queue"`.
-- [ ] Test `test_a_stall_unzeroes_only_the_stalled_axis` in `tests/test_edge_return_tab.py`: with A and C marked zeroed before an `AC` run, after A's stall `tab.beamline.is_zeroed("A")` is `False` and `is_zeroed("C")` is `True`.
-- [ ] Test `test_the_stall_banner_stays_until_dismissed` in `tests/test_edge_return_tab.py`: after a solo B run stalls, `lbl_stall_banner` is visible (`isVisibleTo(tab)`) and its text starts `"STALL on axis B [X-]:"`. A following solo run that succeeds leaves it visible. Clicking `btn_stall_dismiss` hides it.
-- [ ] Test `test_a_stalled_run_writes_its_csv_with_the_stall_reason` in `tests/test_edge_return_tab.py` (`paths.HOMING_DIR` is `tmp_path`): the stalled axis's CSV exists, and its last row's `run_end_reason` equals the stall message passed to `done`.
+- [x] Test `test_run_stalled_reads_the_last_reading` in `tests/test_edge_return_queue.py`: `run_stalled([])` is `False`. A list ending in an `EdgeReturnReading(..., stall=True)` is `True`. A list whose stalled reading is not last is `False`. A list of plain objects without a `stall` attribute is `False`.
+- [x] Test `test_a_stall_stops_the_partner_and_the_queue` in `tests/test_edge_return_tab.py` (deferred fake workers): a queue of rows `AC`, `B` runs. Worker A finishes with `ok=False`, readings ending in a stall reading. Worker C is then cancelled, `tab.galil.stop` was called with `"C"`, and C finishing (cancelled) starts no worker for B. The console holds `# Queue stopped by a stall: 1 ran, 1 not started`, and `btn_edge_queue_run` reads `"Run queue"`.
+- [x] Test `test_a_stall_unzeroes_only_the_stalled_axis` in `tests/test_edge_return_tab.py`: with A and C marked zeroed before an `AC` run, after A's stall `tab.beamline.is_zeroed("A")` is `False` and `is_zeroed("C")` is `True`.
+- [x] Test `test_the_stall_banner_stays_until_dismissed` in `tests/test_edge_return_tab.py`: after a solo B run stalls, `lbl_stall_banner` is visible (`isVisibleTo(tab)`) and its text starts `"STALL on axis B [X-]:"`. A following solo run that succeeds leaves it visible. Clicking `btn_stall_dismiss` hides it.
+- [x] Test `test_a_stalled_run_writes_its_csv_with_the_stall_reason` in `tests/test_edge_return_tab.py` (`paths.HOMING_DIR` is `tmp_path`): the stalled axis's CSV exists, and its last row's `run_end_reason` equals the stall message passed to `done`.
 
 **What tests may fake:** `EdgeReturnWorker` (the deferred fake already in `tests/test_edge_return_tab.py`, real `done` signature), the Galil (MagicMock). `MotorTab`, `Beamline`, `run_stalled` and the CSV writer are real.
 
@@ -54,3 +54,19 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-16 — Implemented and verified on PR #275
+
+Built:
+- `src/rbl/services/edge_return_queue.py`: added pure `run_stalled(readings)` checking `getattr(readings[-1], "stall", False)` when `readings` is non-empty.
+- `src/rbl/state/motor_control.py`: added `MotorControlMixin.clear_zeroed_axis(axis_letter)` and updated the docstring/comment on `_zeroed_axes` for stall un-zeroing.
+- `src/rbl/gui/motor_tab.py`: updated `_on_edge_return_done`, `_finish_edge_queue`, `_start_edge_return_run`, `_on_edge_queue_run_clicked`, and `_build_edge_return_box` to log `✗ STALL <msg>`, un-zero only the stalled axis, cancel and send `galil.stop(...)` to any active partner without adding it to `_edge_queue_failed`, stop any running queue with `# Queue stopped by a stall: <ran> ran, <not_started> not started`, write the run CSV with `run_end_reason` equal to the stall message, and display the persistent non-modal red stall banner (`lbl_stall_banner` + `btn_stall_dismiss`) until dismissed.
+
+Acceptance criteria proven by tests:
+- `test_run_stalled_reads_the_last_reading` (`tests/test_edge_return_queue.py`) → criterion 1 (`run_stalled` behavior on empty, trailing stall, non-trailing stall, and plain objects).
+- `test_a_stall_stops_the_partner_and_the_queue` (`tests/test_edge_return_tab.py`) → criterion 2 (partner cancelled and `galil.stop("C")` called, queue stopped after 1 ran / 1 not started, buttons restored).
+- `test_a_stall_unzeroes_only_the_stalled_axis` (`tests/test_edge_return_tab.py`) → criterion 3 (only the stalled axis is un-zeroed).
+- `test_the_stall_banner_stays_until_dismissed` (`tests/test_edge_return_tab.py`) → criterion 4 (banner visibility, text, persistence across a subsequent successful run, replacement on a second stall, and dismissal via `btn_stall_dismiss`).
+- `test_a_stalled_run_writes_its_csv_with_the_stall_reason` (`tests/test_edge_return_tab.py`) → criterion 5 (CSV exists and `run_end_reason` equals the stall message).
+
+CI: `lint` and `test (3.14)` passed on PR #275.
