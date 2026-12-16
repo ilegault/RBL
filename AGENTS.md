@@ -480,33 +480,49 @@ someone else's bug fix smuggled into it cannot be reviewed.
 <!-- ACTIVE-PLAN:START -->
 ## Active implementation plan
 
-_Written by the planning model on 2026-12-03 07:05. Implement this. If something in it is wrong, say so before changing course._
+_Written by the planning model on 2026-12-16 20:56. Implement this. If something in it is wrong, say so before changing course._
 
-# Edge-return test speed-up (182–186), for the developer's bench session
+# Slit home drift (187–205): one home pass, drift measured not gated, stroke test, stall stop
 
 This is a pointer, not the work.
 
-- **Spec:** `.scratch/edge-return-speedup/spec.md`
-- **Tickets:** `.scratch/edge-return-speedup/issues/182`–`186`
-- **Binding ADRs:** `docs/adr/0011-edge-return-out-speed-sweep-and-paired-runs.md` (new; amends ADR 0010 decision 6), `docs/adr/0010-slits-homed-with-hm-as-nec-specifies.md`, `docs/adr/0001-tests-first-and-no-muted-failures.md`
-- **Glossary:** `CONTEXT.md`, Slit motion — new: **Out speed**, **Step creep**, **Sweep creep**, **Edge bracket**, **Paired run**, **Edge-return queue**; changed: **Release edge**, **Approach speed**, **Edge-return test**
+- **Spec:** `.scratch/slit-home-drift/spec.md`
+- **Tickets:** `.scratch/slit-home-drift/issues/187`–`205`
+- **Binding ADRs:** `docs/adr/0012-slits-homed-once-drift-measured-not-gated.md` (new; supersedes ADR 0010 decisions 2 and 5, amends ADR 0011), `docs/adr/0010-slits-homed-with-hm-as-nec-specifies.md` (decisions 1, 3, 4, 6, 7 stand), `docs/adr/0011-edge-return-out-speed-sweep-and-paired-runs.md`, `docs/adr/0001-tests-first-and-no-muted-failures.md`
+- **Glossary:** `CONTEXT.md`, Slit motion. New: **Home drift**, **Slip rate**, **Estimated drift**, **Stall**, **Stroke test**, **Forward stop** / **Reverse stop**, **Thimble**, **True stroke**, **Test queue** (was Edge-return queue). Changed: **Home pass**, **Zeroed**.
 - **Tracker conventions:** `docs/agents/issue-tracker.md`
 
-**Next:** 182 (no blockers). It fixes the CSV layout every later ticket writes into, so it goes first.
+**Next:** 187, 188, 191, 193, 194 and 199 have no blockers and can run in parallel. Start with **188** (one home pass): until it lands, A and B can be refused a zero. 194 is a guard test held for the developer (`Auto-merge: no`).
 
-Dependency graph (a straight chain, most useful first, so a partial landing is still usable):
-182 → 183 → 184 → 185 → 186 (bench — ready-for-developer, Runner: developer, not for agents).
+Dependency graph (arrows point from a blocker to what it unblocks):
+
+- 187 → 189, 195, 197
+- 188 → 189 → 190 → 202
+- 189 + 191 → 192
+- 193 → 195 → 196 → 198; 193 → 204 (bench)
+- 197 → 198; 196 + 197 → 198 → 203 (bench)
+- 199 → 200, 201, 203 (bench)
+- 191 + 199 → 201 → 202
+- 200 + 203 → 205 (bench)
+- 194: leaf, held (Auto-merge: no)
+- 203, 204, 205: `ready-for-developer`, Runner: developer. Not for agents.
+
+Several of the parallel tickets edit `src/rbl/gui/motor_tab.py` or `tests/test_auto_home.py`. Expect to merge `master` into your branch before the PR. Resolve conflicts by keeping both sides' behaviour, never by dropping a test.
 
 Requirements an implementer would quietly treat as preferences:
-- The new `EdgeReturnReading` fields are `compare=False`; existing reading comparisons must not change.
-- `EdgeReturnRoutine` defaults stay today's behaviour (out at the approach speed, Step creep); only the tab's defaults change (1800 cps out, Sweep).
-- `parse_sweep_sample` is a pure module-level function in `galil_driver.py`, and a sweep sample is one `MG _HMx, _TDx, _BGx` query, so switch state and step count come from the same reply.
-- `SimGalil`'s in-flight sweep model is opt-in (`sweep_counts_per_sample`, default 0); with the default nothing in the sim changes.
-- The queue's rules (`row_label`, `axes_to_run`) are pure functions in `src/rbl/services/edge_return_queue.py`.
-- Paired runs: only `AC` and `BD`, from `SC.EDGE_RETURN_PAIRS`; no new lock beyond `GalilController.cmd`'s.
-- The app reports; it never writes a pass/fail or lost-step verdict to the CSV. Safety stops stay.
+- `AxisHomeRoutine.run()` keeps returning `(success, message)`. The new `HomeResult` is set on `routine.result`; every existing caller unpacks two values.
+- Home drift is read **before** `define_zero`; warnings never fail a home and zero is always set.
+- A stall is decided from data: `EdgeReturnReading.stall` / `StrokeReading.stall`, read through `edge_return_queue.run_stalled`. Never by parsing the message.
+- After a stall nothing moves: no creep or sweep in the routine; the tab cancels the partner and sends `stop` to it.
+- Sign convention (ticket 199): counts are signed, a slip rate is positive for lost steps, and drift is `sum(counts_sent * rate)`. The 900 in-rate formula in ticket 200 is the binding one.
+- `is_stall`, `EstimatedDrift`, the slip-rate analysis, `run_stalled` and the settings store are pure (no Qt, no Galil), because they are tested directly.
+- Routines take the controller as a constructor argument and are tested against `tests/sim_slit.py`. Its new forward limit, decel overshoot, soft limit and `slip_on_move` all default to off, so no existing test changes.
+- Estimated drift is "unknown" on any axis that is not zeroed, after any motion it was not told about, and after any motion at a speed other than 1800.
+- Settings saves load, replace one field and save, so pairing and the threshold never overwrite each other.
+- Nothing in this set changes which way a limit or home switch reads or trips (`HOME_SWITCH_TRIPPED_IS_LOW`, `CN`, forward/reverse), and nothing writes `HV`.
+- A test rewritten in place keeps at least as many `assert` statements (the integrity gate counts them).
 
-Deliberately not done: any change to homing, Auto-Home or the two-pass 4-count agreement; faster polling of the Step creep; jumping across the stop-to-edge gap; opposing-jaw pairs; saving the queue between sessions.
+Deliberately not done: partial strokes; home-then-move; homing all four axes at once; changing `HV` or the homing speed; recomputing slip rates in the app; feeding stroke legs to estimated drift (a test run makes it unknown until the next home); renaming the `edge_return_queue` module or the tab's `_edge_*` names; saving the queue.
 
-Still open elsewhere: 166 (zwo-bench-followups bench, developer), 180 (slit-homing-hm bench, developer), 174 (cup-status-fix bench, developer), 153 (capture-hello-on-ci, ready-for-developer).
+Still open elsewhere: 186 (edge-return-speedup bench), 180 (slit-homing-hm bench), 174 (cup-status-fix bench), 166 (zwo-bench-followups bench), 153 (capture-hello-on-ci, ready-for-developer).
 <!-- ACTIVE-PLAN:END -->
