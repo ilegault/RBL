@@ -232,6 +232,72 @@ class TestAutoHomeAllWorker:
         assert events.index(("result", "A", res_a)) < events.index(("finished", "A", True))
         assert events.index(("result", "C", res_c)) < events.index(("finished", "C", True))
 
+    def test_paired_auto_home_homes_a_with_c_at_the_same_time(self, qapp):
+        import threading
+
+        from tests.sim_slit import SimGalil
+
+        class PairedSimGalil(SimGalil):
+            def __init__(self):
+                super().__init__()
+                self.c_entered_home = threading.Event()
+                self.a_saw_c = False
+
+            def home(self, axis: str) -> None:
+                if axis == "A":
+                    self.a_saw_c = self.c_entered_home.wait(timeout=2.0)
+                    assert self.a_saw_c, "C did not enter home concurrently with A"
+                elif axis == "C":
+                    self.c_entered_home.set()
+                super().home(axis)
+
+        sim = PairedSimGalil()
+        w = AutoHomeAllWorker(sim, ["A", "B", "C", "D"], paired=True)
+        finished = []
+        w.axis_finished.connect(lambda a, ok, _m: finished.append((a, ok)))
+        results = []
+        w.done.connect(lambda ok, msg: results.append((ok, msg)))
+        w.run()
+
+        assert sim.a_saw_c is True
+        assert results[0][0] is True
+        assert "4/4 axes homed" in results[0][1]
+        assert finished == [("A", True), ("C", True), ("B", True), ("D", True)]
+        last_ac_zero = max(
+            sim.calls.index(("define_zero", ("A",))),
+            sim.calls.index(("define_zero", ("C",))),
+        )
+        bd_homes = [
+            i for i, c in enumerate(sim.calls)
+            if c[0] == "home" and c[1][0] in ("B", "D")
+        ]
+        assert len(bd_homes) == 2
+        assert all(i > last_ac_zero for i in bd_homes)
+
+    def test_a_failure_in_a_pair_finishes_the_pair_and_skips_the_next(self, qapp):
+        from tests.sim_slit import SimGalil, SimSlit
+
+        sim = SimGalil()
+        # C hits its reverse limit before its home switch, so its HM stops off home.
+        sim.slits["C"] = SimSlit(
+            trip_at=-50, release_at=-40,
+            reverse_trip_at=-3, reverse_release_at=6,
+        )
+
+        w = AutoHomeAllWorker(sim, ["A", "B", "C", "D"], paired=True)
+        seen = []
+        w.axis_finished.connect(lambda a, ok, _m: seen.append((a, ok)))
+        results = []
+        w.done.connect(lambda ok, msg: results.append((ok, msg)))
+        w.run()
+
+        assert seen == [("A", True), ("C", False)]
+        assert [c[1][0] for c in sim.calls if c[0] == "define_zero"] == ["A"]
+        assert not any(c[1] and c[1][0] in ("B", "D") for c in sim.calls)
+        ok, summary = results[0]
+        assert ok is False
+        assert "not attempted: B, D" in summary
+
 
 # ---- The buttons on the Stepper Motors tab -----------------------------------
 
@@ -264,7 +330,7 @@ class TestMotorTabAutoHome:
         tab._start_auto_home()
         assert tab._auto_worker is None
         assert tab.axes["A"].isEnabled() or True     # nothing was locked out
-        assert tab.btn_auto_home_seq.text() == "Auto-Home All — One at a Time"
+        assert tab.btn_auto_home_seq.text() == "Auto-Home All — In Pairs"
 
     def test_approach_speed_box_starts_at_2(self, tab):
         assert tab.spn_approach_speed.minimum() == 2
@@ -409,26 +475,105 @@ class TestMotorTabAutoHome:
         assert seen == [(
             "Auto-home all four slits",
             "Each axis will be moved off its switch if needed, homed with "
-            "one HM pass at 900 cps, and zeroed at the stop — A, then B, "
-            "then C, then D.\n\n"
-            "Only one axis moves at a time. Make sure the slits are clear to "
-            "travel.\n\nStart?",
+            "one HM pass at 900 cps, and zeroed at the stop — A with C at "
+            "the same time, then B with D.\n\n"
+            "Two jaws that cannot meet move at a time. Make sure the slits are "
+            "clear to travel.\n\nStart?",
         )]
         assert tab._auto_worker is None
 
     def test_auto_home_note_and_tooltip_describe_hm_homing(self, tab):
         assert tab.lbl_auto_home.text() == (
-            "Homes all four slits, one at a time, with one HM pass at 900 cps "
-            "per axis, zeroed at the stop. Stops at the first axis that fails. "
-            "Start it and work on another tab."
+            "Homes all four slits in pairs, A with C then B with D, with one "
+            "HM pass at 900 cps per axis, zeroed at the stop. A failure lets "
+            "its pair finish and stops before the next pair. Start it and work "
+            "on another tab."
         )
         tip = tab.btn_auto_home_seq.toolTip()
         assert tip == (
-            "Homes A, then B, then C, then D with one HM pass at 900 cps each, "
-            "zeroing at the stop. Stops at the first axis that fails."
+            "Homes A with C, then B with D, with one HM pass at 900 cps each, "
+            "zeroing at the stop. If an axis fails, its pair finishes and the "
+            "next pair is not started."
         )
         assert "one HM pass at 900 cps" in tip
         assert "within" not in tip
+
+    def test_the_pairing_box_defaults_on_and_persists(self, qapp):
+        from rbl.config.slit_settings_store import SlitSettings, load_settings, save_settings
+        from rbl.gui.motor_tab import MotorTab
+        from rbl.state.beamline import Beamline
+
+        t1 = MotorTab(Beamline())
+        assert t1.chk_auto_home_paired.isChecked() is True
+        assert t1.btn_auto_home_seq.text() == "Auto-Home All — In Pairs"
+
+        save_settings(SlitSettings(auto_home_paired=True, rehome_threshold_mm=0.25))
+        t1.chk_auto_home_paired.setChecked(False)
+        assert t1.btn_auto_home_seq.text() == "Auto-Home All — One at a Time"
+        saved, warnings = load_settings()
+        assert warnings == []
+        assert saved.auto_home_paired is False
+        assert saved.rehome_threshold_mm == pytest.approx(0.25)
+
+        t2 = MotorTab(Beamline())
+        assert t2.chk_auto_home_paired.isChecked() is False
+        assert t2.btn_auto_home_seq.text() == "Auto-Home All — One at a Time"
+
+    def test_start_auto_home_passes_the_pairing_choice(self, tab, monkeypatch):
+        from PySide6.QtCore import QObject, Signal
+
+        created: list[dict] = []
+
+        class FakeAutoHomeWorker(QObject):
+            progress = Signal(str)
+            axis_started = Signal(str)
+            axis_result = Signal(str, object)
+            axis_finished = Signal(str, bool, str)
+            done = Signal(bool, str)
+
+            def __init__(
+                self,
+                galil,
+                axes,
+                parent=None,
+                zeroed_axes=frozenset(),
+                paired=False,
+            ):
+                super().__init__(parent)
+                self.running = False
+                created.append({
+                    "kwargs": {"zeroed_axes": zeroed_axes, "paired": paired},
+                    "worker": self,
+                })
+
+            def start(self):
+                self.running = True
+
+            def cancel(self):
+                pass
+
+            def isRunning(self):
+                return self.running
+
+        monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
+
+        tab.chk_auto_home_paired.setChecked(True)
+        tab.btn_auto_home_seq.click()
+        assert created[-1]["kwargs"]["paired"] is True
+        assert not tab.chk_auto_home_paired.isEnabled()
+        w1 = created[-1]["worker"]
+        w1.running = False
+        w1.done.emit(True, "Auto-home complete")
+        assert tab.chk_auto_home_paired.isEnabled()
+        assert tab.btn_auto_home_seq.text() == "Auto-Home All — In Pairs"
+
+        tab.chk_auto_home_paired.setChecked(False)
+        tab.btn_auto_home_seq.click()
+        assert created[-1]["kwargs"]["paired"] is False
+        w2 = created[-1]["worker"]
+        w2.running = False
+        w2.done.emit(True, "Auto-home complete")
+        assert tab.btn_auto_home_seq.text() == "Auto-Home All — One at a Time"
 
     def test_auto_home_failure_dialog_lists_each_failed_axis(self, tab, monkeypatch):
         from PySide6.QtCore import QObject, Signal
@@ -442,7 +587,7 @@ class TestMotorTabAutoHome:
             axis_finished = Signal(str, bool, str)
             done = Signal(bool, str)
 
-            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset(), paired=False):
                 super().__init__(parent)
                 self.zeroed_axes = zeroed_axes
                 self.running = False
@@ -504,7 +649,7 @@ class TestMotorTabAutoHome:
             axis_finished = Signal(str, bool, str)
             done = Signal(bool, str)
 
-            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset(), paired=False):
                 super().__init__(parent)
                 self.zeroed_axes = zeroed_axes
                 self.running = False
@@ -582,7 +727,7 @@ class TestMotorTabAutoHome:
             axis_finished = Signal(str, bool, str)
             done = Signal(bool, str)
 
-            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset(), paired=False):
                 super().__init__(parent)
                 self.zeroed_axes = zeroed_axes
                 self.running = False
