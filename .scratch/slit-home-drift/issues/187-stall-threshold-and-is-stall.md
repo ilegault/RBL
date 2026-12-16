@@ -1,6 +1,6 @@
 # 187: Stall threshold and the pure stall check
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
