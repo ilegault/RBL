@@ -21,11 +21,12 @@ Each axis homes with NEC's `HM` sequence:
     one `HM` pass at 900 cps, defining `DP=0` and `DE=0` at the stop. When the
     axis is already zeroed, the stop position is read first as home drift, and
     a stall-size drift shows a warning dialog after logging.
-  - "Auto-Home All — One at a Time": all four, sequentially, on one thread.
-    One axis in motion and one command on the wire at any moment; a failure
-    stops the run with the untried axes untouched, while home warnings carry on
-    and show `"Homed ⚠"` (with any stall-size drifts collected into one summary
-    warning dialog). (AutoHomeAllWorker.)
+  - "Auto-Home All — In Pairs" (default) / "Auto-Home All — One at a Time":
+    homes non-opposing pairs (A with C, then B with D) concurrently, or all four
+    sequentially when pairing is unchecked; a failure lets its pair finish and
+    stops before the next pair (or stops immediately when sequential), while
+    home warnings carry on and show `"Homed ⚠"` (with any stall-size drifts
+    collected into one summary warning dialog). (AutoHomeAllWorker.)
 
   - Every finished home — single-axis or Auto-Home, success or failure —
     appends one row to the homing log CSV (`homing_log_writer.py`) and logs
@@ -68,6 +69,7 @@ from datetime import datetime
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFormLayout,
     QGridLayout,
     QGroupBox,
@@ -759,7 +761,7 @@ class MotorTab(QWidget):
         self.worker = None
 
         # The all-axes homing worker, while running.
-        self._auto_worker: AutoHomeAllWorker | None = None          # sequential
+        self._auto_worker: AutoHomeAllWorker | None = None
         self._auto_homing_locked = False
         self._auto_failures: list[str] = []
         self._auto_results: dict[str, HomeResult] = {}
@@ -919,11 +921,54 @@ class MotorTab(QWidget):
     # axis onto its limit, then press its Home button — before any other
     # calibration could start. This button does that whole set from one click.
 
+    _AUTO_HOME_BUTTON_SEQ = "Auto-Home All — One at a Time"
+    _AUTO_HOME_BUTTON_PAIRED = "Auto-Home All — In Pairs"
     _AUTO_HOME_STANDING = (
         "Homes all four slits, one at a time, with one HM pass at "
         f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps per axis, zeroed at the stop. "
         "Stops at the first axis that fails. Start it and work on another tab."
     )
+    _AUTO_HOME_STANDING_PAIRED = (
+        "Homes all four slits in pairs, A with C then B with D, with one HM "
+        f"pass at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps per axis, zeroed at the "
+        "stop. A failure lets its pair finish and stops before the next pair. "
+        "Start it and work on another tab."
+    )
+    _AUTO_HOME_TOOLTIP_SEQ = (
+        f"Homes A, then B, then C, then D with one HM pass at "
+        f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps each, zeroing at the stop. "
+        "Stops at the first axis that fails."
+    )
+    _AUTO_HOME_TOOLTIP_PAIRED = (
+        "Homes A with C, then B with D, with one HM pass at "
+        f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps each, zeroing at the stop. "
+        "If an axis fails, its pair finishes and the next pair is not started."
+    )
+
+    def _auto_home_button_text(self) -> str:
+        return (
+            self._AUTO_HOME_BUTTON_PAIRED
+            if self.chk_auto_home_paired.isChecked()
+            else self._AUTO_HOME_BUTTON_SEQ
+        )
+
+    def _apply_auto_home_texts(self) -> None:
+        paired = self.chk_auto_home_paired.isChecked()
+        self.btn_auto_home_seq.setToolTip(
+            self._AUTO_HOME_TOOLTIP_PAIRED if paired else self._AUTO_HOME_TOOLTIP_SEQ
+        )
+        if not self._auto_worker_running():
+            self.btn_auto_home_seq.setText(self._auto_home_button_text())
+            self._set_auto_home_note(
+                self._AUTO_HOME_STANDING_PAIRED if paired else self._AUTO_HOME_STANDING
+            )
+
+    def _on_auto_home_paired_toggled(self, checked: bool) -> None:
+        current, _warnings = slit_settings_store.load_settings()
+        slit_settings_store.save_settings(
+            dataclasses.replace(current, auto_home_paired=checked)
+        )
+        self._apply_auto_home_texts()
 
     def _build_auto_home_box(self) -> QGroupBox:
         box = QGroupBox("Automatic Homing — All Four Slits")
@@ -933,18 +978,13 @@ class MotorTab(QWidget):
         row = QHBoxLayout()
         row.setSpacing(6)
 
-        self.btn_auto_home_seq = QPushButton("Auto-Home All — One at a Time")
+        self.btn_auto_home_seq = QPushButton(self._AUTO_HOME_BUTTON_SEQ)
         self.btn_auto_home_seq.setMinimumHeight(40)
         self.btn_auto_home_seq.setStyleSheet(
             "QPushButton { background:#004e8c; color:white; font-weight:bold;"
             " font-size:14px; }"
             "QPushButton:hover { background:#0063b1; }"
             "QPushButton:disabled { background:#c0c0c0; color:#888; }"
-        )
-        self.btn_auto_home_seq.setToolTip(
-            f"Homes A, then B, then C, then D with one HM pass at "
-            f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps each, zeroing at the stop. "
-            "Stops at the first axis that fails."
         )
         self.btn_auto_home_seq.clicked.connect(self._start_auto_home)
         row.addWidget(self.btn_auto_home_seq, stretch=1)
@@ -972,11 +1012,19 @@ class MotorTab(QWidget):
 
         lay.addLayout(row)
 
-        self.lbl_auto_home = QLabel(self._AUTO_HOME_STANDING)
+        settings, _warnings = slit_settings_store.load_settings()
+        self.chk_auto_home_paired = QCheckBox("Home in pairs (A+C, then B+D)")
+        self.chk_auto_home_paired.setChecked(settings.auto_home_paired)
+        self.chk_auto_home_paired.toggled.connect(self._on_auto_home_paired_toggled)
+        lay.addWidget(self.chk_auto_home_paired)
+
+        self.lbl_auto_home = QLabel()
         self.lbl_auto_home.setWordWrap(True)
         self.lbl_auto_home.setStyleSheet(
             theme.status_label(theme.NEUTRAL, bold=False) + "font-size: 12px;")
         lay.addWidget(self.lbl_auto_home)
+
+        self._apply_auto_home_texts()
         return box
 
     def _on_rehome_threshold_changed(self, value: float) -> None:
@@ -1616,7 +1664,7 @@ class MotorTab(QWidget):
         ) == QMessageBox.StandardButton.Yes
 
     def _start_auto_home(self):
-        """Sequential: one axis, start to finish, then the next."""
+        """Home all four slits in pairs (A+C, then B+D) or one at a time."""
         if self._auto_worker is not None and self._auto_worker.isRunning():
             self._auto_worker.cancel()
             self._set_auto_home_note("Cancelling after the current step…",
@@ -1624,13 +1672,24 @@ class MotorTab(QWidget):
             return
         if not self.galil.connected or self._any_homing_active():
             return
-        if not self._confirm_auto_home(
-                "Auto-home all four slits",
+        paired = self.chk_auto_home_paired.isChecked()
+        if paired:
+            confirm_body = (
+                "Each axis will be moved off its switch if needed, homed with "
+                f"one HM pass at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps, and zeroed "
+                "at the stop — A with C at the same time, then B with D.\n\n"
+                "Two jaws that cannot meet move at a time. Make sure the slits are "
+                "clear to travel.\n\nStart?"
+            )
+        else:
+            confirm_body = (
                 "Each axis will be moved off its switch if needed, homed with "
                 f"one HM pass at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps, and zeroed "
                 "at the stop — A, then B, then C, then D.\n\n"
                 "Only one axis moves at a time. Make sure the slits are clear "
-                "to travel.\n\nStart?"):
+                "to travel.\n\nStart?"
+            )
+        if not self._confirm_auto_home("Auto-home all four slits", confirm_body):
             return
 
         self._auto_failures.clear()
@@ -1638,15 +1697,28 @@ class MotorTab(QWidget):
         self._auto_stall_warnings.clear()
         self._lock_axes_for_auto_home(True, "Queued for auto-home")
         self.btn_auto_home_seq.setText("Cancel Auto-Home")
-        self._set_auto_home_note("Auto-homing all four axes, one at a time…",
-                                 theme.WARN)
-        self._log_line("# Auto-home ALL — sequential, one command at a time.")
+        if paired:
+            self._set_auto_home_note(
+                "Auto-homing all four axes in pairs (A+C, then B+D)…",
+                theme.WARN,
+            )
+            self._log_line("# Auto-home ALL — paired (A+C, then B+D).")
+        else:
+            self._set_auto_home_note(
+                "Auto-homing all four axes, one at a time…",
+                theme.WARN,
+            )
+            self._log_line("# Auto-home ALL — sequential, one command at a time.")
 
         zeroed_axes = frozenset(
             a for a in SC.AXIS_LETTERS if self.beamline.is_zeroed(a)
         )
         self._auto_worker = AutoHomeAllWorker(
-            self.galil, SC.AXIS_LETTERS, self, zeroed_axes=zeroed_axes,
+            self.galil,
+            SC.AXIS_LETTERS,
+            self,
+            zeroed_axes=zeroed_axes,
+            paired=paired,
         )
         self._auto_worker.progress.connect(self._log_line)
         self._auto_worker.axis_started.connect(self._on_auto_axis_started)
@@ -1687,7 +1759,7 @@ class MotorTab(QWidget):
 
     def _on_auto_home_done(self, ok: bool, summary: str):
         self._lock_axes_for_auto_home(False)
-        self.btn_auto_home_seq.setText("Auto-Home All — One at a Time")
+        self.btn_auto_home_seq.setText(self._auto_home_button_text())
         self._log_line(f"{'✓' if ok else '✗'} {summary}")
         self._set_auto_home_note(summary, theme.OK if ok else theme.FAULT)
         if not ok:
@@ -1727,6 +1799,7 @@ class MotorTab(QWidget):
         """
         self._auto_homing_locked = locked
         self._update_approach_speed_enabled()
+        self.chk_auto_home_paired.setEnabled(not locked)
         for panel in self.axes.values():
             panel.set_enabled(not locked and self.galil.connected)
             panel.set_external_status(status if locked else None)
