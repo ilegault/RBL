@@ -136,6 +136,8 @@ HOMING_SPEED_COUNTS_PER_SEC = 900  # ADR 0010: fixed NEC homing speed (SP 900)
 PRE_HOME_MOVE_COUNTS = 2000  # ADR 0010: pre-home move off switch (PR 2000)
 HOME_STOP_AGREEMENT_COUNTS = 4  # ADR 0010: max gap between two HM stop positions
 HOME_ACCEPTED_STOP_CODES = (3, 10)  # ADR 0010: reverse limit (3) or HM end (10)
+# ADR 0012: a stop position that moves more than this from the same stop before is a stall
+STALL_THRESHOLD_COUNTS = 1000
 
 # Switch map measurement (ADR 0009): step slowly in through the home switch and
 # reverse limit one count at a time, then back out, reading all switches at rest.
