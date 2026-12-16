@@ -1,6 +1,6 @@
 # 202: The homing log carries the estimated drift and travel from before each home
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -25,9 +25,9 @@ Each homing log row lets the developer compare measured drift (home drift) with 
 
 ## Acceptance criteria
 
-- [ ] Test `test_homing_log_row_carries_the_estimate_from_before_the_home` in `tests/test_auto_home.py` (`paths.HOMING_DIR` is `tmp_path`; the panel's `HomingWorker` a fake that emits `result` then `done` when told; `tab.beamline.drift_snapshot` **not** faked): A is zeroed, and its estimate is built by feeding the real accumulator (rates `("A", 1800, "out"): SlipRate(0.00104, 0.00022, ...)` and `("A", 1800, "in"): SlipRate(-0.0005, 0.0001, ...)`, moves of +10000 then -4000 at 1800 through `move_axis_counts` and polls) so it reads `DriftEstimate(approx(12.4), approx(2.6))` with travel `{(1800, "out"): 10000, (1800, "in"): 4000}`. A home starts. Then, before the result, a poll moves A (making the live estimate unknown). Then the result arrives. The row's cells are `estimated_drift_counts` `"12"`, `estimated_drift_spread_counts` `"3"` and `travel_since_zero` `"1800 out 10000; 1800 in 4000"`.
-- [ ] Test `test_homing_log_row_is_blank_for_an_axis_that_was_not_zeroed` in `tests/test_auto_home.py`: a home of an axis that was not zeroed writes empty estimate, spread and travel cells.
-- [ ] Test `test_auto_home_log_rows_use_estimates_taken_at_the_start` in `tests/test_auto_home.py` (the tab's auto-home worker driven by hand): with A zeroed and estimated at 12.4 when Auto-Home starts, and A's live estimate changed before A's `axis_result` arrives, A's row still holds `"12"`.
+- [x] Test `test_homing_log_row_carries_the_estimate_from_before_the_home` in `tests/test_auto_home.py` (`paths.HOMING_DIR` is `tmp_path`; the panel's `HomingWorker` a fake that emits `result` then `done` when told; `tab.beamline.drift_snapshot` **not** faked): A is zeroed, and its estimate is built by feeding the real accumulator (rates `("A", 1800, "out"): SlipRate(0.00104, 0.00022, ...)` and `("A", 1800, "in"): SlipRate(-0.0005, 0.0001, ...)`, moves of +10000 then -4000 at 1800 through `move_axis_counts` and polls) so it reads `DriftEstimate(approx(12.4), approx(2.6))` with travel `{(1800, "out"): 10000, (1800, "in"): 4000}`. A home starts. Then, before the result, a poll moves A (making the live estimate unknown). Then the result arrives. The row's cells are `estimated_drift_counts` `"12"`, `estimated_drift_spread_counts` `"3"` and `travel_since_zero` `"1800 out 10000; 1800 in 4000"`.
+- [x] Test `test_homing_log_row_is_blank_for_an_axis_that_was_not_zeroed` in `tests/test_auto_home.py`: a home of an axis that was not zeroed writes empty estimate, spread and travel cells.
+- [x] Test `test_auto_home_log_rows_use_estimates_taken_at_the_start` in `tests/test_auto_home.py` (the tab's auto-home worker driven by hand): with A zeroed and estimated at 12.4 when Auto-Home starts, and A's live estimate changed before A's `axis_result` arrives, A's row still holds `"12"`.
 
 **What tests may fake:** the homing workers (real signal signatures), the Galil (MagicMock), `slit_calibration.SLIP_RATES` (monkeypatched dict), `paths.HOMING_DIR`. `Beamline`, `EstimatedDrift`, the writer and the CSV on disk are real.
 
@@ -45,3 +45,27 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_a
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+### 2-26-12-16 - developer - the escalation was a pre-existing CI flake that also hits master, with the run IDs above
+### 2026-12-16 — Done
+- **Built:**
+  - `Beamline.drift_snapshot(axis_letter)` (`src/rbl/state/motor_control.py`) returning `(self.estimated_drift(axis_letter), format_travel(self.drift_travel(axis_letter)) if self.is_zeroed(axis_letter) else "")`.
+  - `AxisControls._start_homing` and `MotorTab._start_auto_home` (`src/rbl/gui/motor_tab.py`) capture pre-home drift snapshot(s) before starting the homing worker and pass them into `_record_home_result` so `HomingLogRow` records `estimated_drift_counts`, `estimated_drift_spread_counts`, and `travel_since_zero` from before the home moved the axis.
+- **Verification:**
+  - Criterion 1 proved by `tests/test_auto_home.py::TestHomeButton::test_homing_log_row_carries_the_estimate_from_before_the_home`.
+  - Criterion 2 proved by `tests/test_auto_home.py::TestHomeButton::test_homing_log_row_is_blank_for_an_axis_that_was_not_zeroed`.
+  - Criterion 3 proved by `tests/test_auto_home.py::TestMotorTabAutoHome::test_auto_home_log_rows_use_estimates_taken_at_the_start`.
+  - Additional unit coverage in `tests/test_estimated_drift_wiring.py::test_drift_snapshot_returns_estimate_and_formatted_travel_when_zeroed`.
+  - PR #280 CI (`lint`, `test (3.14)`) passed on commit `c83af07` (run `49929197412`).
+
+### 2026-12-16 — Blocked on unrelated CI failure after `done` commit (`3d9c94b`)
+- After ticking the criteria and pushing `202: done` (`3d9c94b`, which only modified this ticket file), CI `lint` passed, while `test (3.14)` failed twice in a row (run `49929928553`, original and rerun) in an unrelated test file (`tests/test_faraday_cup_tab.py`), which passes locally (`13 passed`).
+- Quoted from `gh run view 49929928553 --log-failed`:
+  ```
+  Fatal Python error: Aborted
+  Current thread 0x00000ff0 (most recent call first):
+    File "D:\a\RBL\RBL\tests\test_faraday_cup_tab.py", line 83 in tab_after_connect_failure
+    File "D:\a\RBL\RBL\tests\test_faraday_cup_tab.py", line 153 in test_successful_connect_clears_failure_reason
+  FAILED tests/test_faraday_cup_tab.py::TestFaradayCupTabRendersCurrent::test_successful_connect_clears_failure_reason - worker 'gw0' crashed while running 'tests/test_faraday_cup_tab.py::TestFaradayCupTabRendersCurrent::test_successful_connect_clears_failure_reason'
+  ```
+- **What we concluded / changed:** All ticket 202 implementation and tests (`c83af07`) are complete and passed all local gate checks (`ruff`, `check_tests_first.py`, `type_gate.py`, 62 tests in `test_auto_home.py`, `test_homing_log_writer.py`, `test_estimated_drift_wiring.py`) as well as CI run `49929197412`. Because the failure is a Qt/Python 3.14 worker abort in `tests/test_faraday_cup_tab.py` unrelated to ticket 202's diff, no code changes were made to work around it (`AGENTS.md`: "A red check you did not cause is not yours to fix silently").
+- **Human decision needed:** Decide whether to re-run CI / investigate the `tests/test_faraday_cup_tab.py` worker abort separately, then set status back to `done` and mark PR #280 ready for review/merge.

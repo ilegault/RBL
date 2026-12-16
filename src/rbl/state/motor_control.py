@@ -67,7 +67,7 @@ observes a position change with no motion started via `note_motion_started`
 """
 from rbl.config import hardware_config as SC
 from rbl.config import slit_calibration
-from rbl.hardware.estimated_drift import DriftEstimate, EstimatedDrift
+from rbl.hardware.estimated_drift import DriftEstimate, EstimatedDrift, format_travel
 from rbl.hardware.galil_driver import GalilController
 from rbl.state.snapshots import AxisSnapshot, MotorState
 
@@ -143,6 +143,15 @@ class MotorControlMixin:
 
     def drift_travel(self, axis_letter: str) -> dict[tuple[int, str], int]:
         return self._estimated_drift[axis_letter].travel()
+
+    def drift_snapshot(self, axis_letter: str) -> tuple[DriftEstimate | None, str]:
+        """Return ``(estimated_drift, formatted_travel)`` from before a home."""
+        travel = (
+            format_travel(self.drift_travel(axis_letter))
+            if self.is_zeroed(axis_letter)
+            else ""
+        )
+        return (self.estimated_drift(axis_letter), travel)
 
     def note_motion_started(self, axis_letter: str, speed_cps: int) -> None:
         """Record the commanded start of an operator move or jog for drift tracking."""

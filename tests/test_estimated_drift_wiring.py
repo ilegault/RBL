@@ -101,3 +101,33 @@ def test_pending_motion_waits_to_start_and_completes_on_new_motion(monkeypatch):
         pytest.approx(8.0), pytest.approx(1.6)
     )
     assert beamline.drift_travel("A") == {(1800, "out"): 8000}
+
+
+def test_drift_snapshot_returns_estimate_and_formatted_travel_when_zeroed(monkeypatch):
+    monkeypatch.setattr(
+        slit_calibration,
+        "SLIP_RATES",
+        {("A", 1800, "out"): SlipRate(0.001, 0.0002, 20, "d", ("s",))},
+    )
+    beamline = Beamline()
+    galil = MagicMock(connected=True)
+    galil.get_position.return_value = 0
+    beamline.galil = galil
+
+    assert beamline.drift_snapshot("A") == (None, "")
+
+    beamline.mark_zeroed("A")
+    beamline.move_axis_counts("A", 5000)
+    beamline.ingest_motor_poll(_poll_snapshot({"A": 5000}, {"A": False}))
+
+    est, travel = beamline.drift_snapshot("A")
+    assert est == DriftEstimate(pytest.approx(5.0), pytest.approx(1.0))
+    assert travel == "1800 out 5000"
+
+    # Unexplained motion invalidates the estimate while keeping recorded travel.
+    beamline.ingest_motor_poll(_poll_snapshot({"A": 6000}, {"A": False}))
+    assert beamline.drift_snapshot("A") == (None, "1800 out 5000")
+
+    # Clearing zeroed drops both estimate and travel from the snapshot.
+    beamline.clear_zeroed_axis("A")
+    assert beamline.drift_snapshot("A") == (None, "")
