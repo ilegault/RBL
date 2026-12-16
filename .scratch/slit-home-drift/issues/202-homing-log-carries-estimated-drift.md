@@ -1,6 +1,6 @@
 # 202: The homing log carries the estimated drift and travel from before each home
 
-**Status:** blocked
+**Status:** done
 
 **Runner:** any
 
@@ -45,7 +45,7 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_a
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
-
+### 2-26-12-16 - developer - the escalation was a pre-existing CI flake that also hits master, with the run IDs above
 ### 2026-12-16 — Done
 - **Built:**
   - `Beamline.drift_snapshot(axis_letter)` (`src/rbl/state/motor_control.py`) returning `(self.estimated_drift(axis_letter), format_travel(self.drift_travel(axis_letter)) if self.is_zeroed(axis_letter) else "")`.
