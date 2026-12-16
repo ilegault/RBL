@@ -59,6 +59,7 @@ def _never_touch_the_real_amplifier_stores(tmp_path, monkeypatch):
                         Path(tmp_path) / "amplifier_assignments.jsonl")
     monkeypatch.setattr(paths, "CHARACTERIZATION_DIR",
                         Path(tmp_path) / "load_characterization")
+    monkeypatch.setattr(paths, "HOMING_DIR", Path(tmp_path) / "homing")
     yield
 
 

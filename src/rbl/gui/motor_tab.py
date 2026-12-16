@@ -28,6 +28,10 @@ Each axis homes with NEC's `HM` sequence:
     home warnings carry on and show `"Homed ⚠"` (with any stall-size drifts
     collected into one summary warning dialog). (AutoHomeAllWorker.)
 
+  - Every finished home — single-axis or Auto-Home, success or failure —
+    appends one row to the homing log CSV (`homing_log_writer.py`) and logs
+    its path before any warning dialog.
+
 EDGE-RETURN AND STROKE TESTS (TEST QUEUE)
 ----------------------------------------
 "Edge-Return Test — Homing Repeatability" runs EdgeReturnWorker on one axis at
@@ -63,6 +67,7 @@ any homing or edge-return run.
 """
 import dataclasses
 from collections.abc import Sequence
+from datetime import datetime
 
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QFont
@@ -108,6 +113,7 @@ from rbl.services.edge_return_queue import (
     run_stalled,
 )
 from rbl.services.edge_return_writer import write_edge_return_csv
+from rbl.services.homing_log_writer import HomingLogRow, append_homing_log_row
 from rbl.services.stroke_test_writer import write_stroke_test_csv
 from rbl.services.switch_map_writer import write_switch_map_csv
 
@@ -144,6 +150,25 @@ def dp_axes(command: str) -> str:
 def _stall_warnings(result: HomeResult) -> list[str]:
     """Return any stall-size home-drift warnings carried by `result`."""
     return [w for w in result.warnings if "stall size" in w]
+
+
+def _record_home_result(result: HomeResult, log_fn) -> None:
+    """Append one homing-log row for `result` and log the file path."""
+    warning = (
+        "; ".join(result.warnings)
+        if result.success
+        else f"failed: {result.message}"
+    )
+    path = append_homing_log_row(
+        HomingLogRow(
+            time=datetime.now(),
+            axis=result.axis,
+            stop_code=result.stop_code,
+            home_drift_counts=result.home_drift_counts,
+            warning=warning,
+        )
+    )
+    log_fn(f"# Homing log: {path}")
 
 # ─── Per-axis control groupbox ────────────────────────────────────────────────
 
@@ -604,6 +629,7 @@ class AxisControls(QGroupBox):
 
     def _on_homing_result(self, result: HomeResult):
         self._last_home_result = result
+        _record_home_result(result, self.log)
 
     def _reset_home_buttons(self):
         self.btn_home.setText(f"Home {self.axis}")
@@ -1862,6 +1888,7 @@ class MotorTab(QWidget):
     def _on_auto_axis_result(self, axis: str, result: HomeResult):
         self._auto_results[axis] = result
         self._auto_stall_warnings.extend(_stall_warnings(result))
+        _record_home_result(result, self._log_line)
 
     def _on_auto_axis_finished(self, axis: str, ok: bool, msg: str):
         if not ok:
