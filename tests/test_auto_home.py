@@ -631,6 +631,85 @@ class TestMotorTabAutoHome:
         assert tab.axes["D"].lbl_status.text() == "Homed ⚠"
         assert warnings == [("Auto-home: large home drift", f"{w_b}\n{w_d}")]
 
+    def test_auto_home_writes_one_homing_log_row_per_axis(
+        self, tab, monkeypatch, tmp_path
+    ):
+        import csv
+
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.config import paths
+        from rbl.hardware.galil_workers import HomeResult
+
+        monkeypatch.setattr(paths, "HOMING_DIR", tmp_path)
+        created: list[object] = []
+
+        class FakeAutoHomeWorker(QObject):
+            progress = Signal(str)
+            axis_started = Signal(str)
+            axis_result = Signal(str, object)
+            axis_finished = Signal(str, bool, str)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+                super().__init__(parent)
+                self.running = False
+                created.append(self)
+
+            def start(self):
+                self.running = True
+
+            def cancel(self):
+                pass
+
+            def isRunning(self):
+                return self.running
+
+        monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
+        monkeypatch.setattr(
+            "rbl.gui.motor_tab.QMessageBox.warning",
+            staticmethod(lambda *a, **k: None),
+        )
+
+        tab.btn_auto_home_seq.click()
+        w = created[-1]
+
+        results = [
+            HomeResult("A", True, "A: homed", -4, 3, -4, ()),
+            HomeResult("B", True, "B: homed", -12, 10, None, ("w1", "w2")),
+            HomeResult("C", True, "C: homed", 0, 3, 0, ()),
+            HomeResult("D", True, "D: homed", 8, 3, 8, ()),
+        ]
+        for res in results:
+            w.axis_result.emit(res.axis, res)
+            w.axis_finished.emit(res.axis, res.success, res.message)
+        w.running = False
+        w.done.emit(True, "Auto-home complete")
+
+        log_path = tmp_path / "homing_log.csv"
+        assert log_path.is_file()
+        with open(log_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+
+        assert [r["axis"] for r in rows] == ["A", "B", "C", "D"]
+        assert rows[0]["stop_code"] == "3"
+        assert rows[0]["home_drift_counts"] == "-4"
+        assert rows[0]["warning"] == ""
+        assert rows[1]["stop_code"] == "10"
+        assert rows[1]["home_drift_counts"] == ""
+        assert rows[1]["warning"] == "w1; w2"
+        assert rows[2]["home_drift_counts"] == "0"
+        for r in rows:
+            assert r["estimated_drift_counts"] == ""
+            assert r["estimated_drift_spread_counts"] == ""
+            assert r["travel_since_zero"] == ""
+
+        log_lines = [
+            ln for ln in tab.console.toPlainText().splitlines()
+            if f"# Homing log: {log_path}" in ln
+        ]
+        assert len(log_lines) == 4
+
     def test_connect_logs_hv_for_every_axis(self, tab, monkeypatch):
         from rbl.gui import motor_tab as mt
         from rbl.hardware.galil_driver import GalilError
@@ -1192,3 +1271,97 @@ class TestHomeButton:
         w2.result.emit(res2)
         w2.done.emit(True, res2.message)
         assert not any(e[0] == "dialog" for e in events)
+
+    def test_every_single_axis_home_writes_a_homing_log_row(
+        self, tab, monkeypatch, tmp_path
+    ):
+        import csv
+
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.config import paths
+        from rbl.gui import motor_tab as mt
+        from rbl.hardware.galil_workers import HomeResult
+
+        monkeypatch.setattr(paths, "HOMING_DIR", tmp_path)
+        made: list[object] = []
+
+        class FakeHomingWorker(QObject):
+            progress = Signal(str)
+            result = Signal(object)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axis, parent=None, zeroed=False):
+                super().__init__(parent)
+                self.running = False
+                made.append(self)
+
+            def start(self):
+                self.running = True
+
+            def isRunning(self):
+                return self.running
+
+            def cancel(self):
+                pass
+
+        monkeypatch.setattr(mt, "HomingWorker", FakeHomingWorker)
+        monkeypatch.setattr(
+            mt.QMessageBox, "warning", staticmethod(lambda *a, **k: None)
+        )
+
+        panel = tab.axes["A"]
+
+        # Successful home of axis A
+        panel.btn_home.click()
+        w_ok = made[-1]
+        res_ok = HomeResult(
+            axis="A",
+            success=True,
+            message="A: homed — stop at -7 cts (stop code 3), home drift -7 cts (-0.011 mm), DP=0",
+            stop_counts=-7,
+            stop_code=3,
+            home_drift_counts=-7,
+            warnings=(),
+        )
+        w_ok.running = False
+        w_ok.result.emit(res_ok)
+        w_ok.done.emit(True, res_ok.message)
+
+        # Failed home of axis A
+        panel.btn_home.click()
+        w_fail = made[-1]
+        res_fail = HomeResult(
+            axis="A",
+            success=False,
+            message="A: home switch not reached",
+            stop_counts=None,
+            stop_code=None,
+            home_drift_counts=None,
+            warnings=(),
+        )
+        w_fail.running = False
+        w_fail.result.emit(res_fail)
+        w_fail.done.emit(False, res_fail.message)
+
+        log_path = tmp_path / "homing_log.csv"
+        assert log_path.is_file()
+        with open(log_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+
+        assert len(rows) == 2
+        assert rows[0]["axis"] == "A"
+        assert rows[0]["stop_code"] == "3"
+        assert rows[0]["home_drift_counts"] == "-7"
+        assert rows[0]["warning"] == ""
+        assert rows[1]["axis"] == "A"
+        assert rows[1]["stop_code"] == ""
+        assert rows[1]["home_drift_counts"] == ""
+        assert rows[1]["warning"].startswith("failed: ")
+        assert res_fail.message in rows[1]["warning"]
+
+        log_lines = [
+            ln for ln in tab.console.toPlainText().splitlines()
+            if f"# Homing log: {log_path}" in ln
+        ]
+        assert len(log_lines) == 2
