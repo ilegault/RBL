@@ -1,6 +1,6 @@
 # 195: A stall ends an edge-return run
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -28,10 +28,10 @@ In run `D_20261203_153313`, axis D lost about 28,900 counts in one cycle, and ev
 
 ## Acceptance criteria
 
-- [ ] Test `test_edge_return_stops_on_a_stall_and_flags_the_reading` in `tests/test_edge_return_routine.py`: on `SimGalil(trip_at=-3, release_at=6, slip_on_home={3: 5000})`, a 5-cycle run on A returns `ok is False`. It has exactly 3 readings: the first two with `stall is False` and the third with `stall is True` and `stop_counts` 5000 below the second's. The message equals the format in step 2.
-- [ ] Test `test_a_stalled_cycle_moves_nothing_after_its_stop` in `tests/test_edge_return_routine.py`: in the same run, `sim.calls` holds no `move_relative`, `sample_home_sweep`, `home`, `define_zero` or `define_encoder_zero` after the third `home` call. The same holds with `creep_mode="sweep"`.
-- [ ] Test `test_a_slip_under_the_threshold_is_not_a_stall` in `tests/test_edge_return_routine.py`: with `slip_on_home={3: 999}`, the 5-cycle run returns `ok is True` with 5 readings, none flagged.
-- [ ] Test `test_edge_return_csv_blanks_the_edge_cells_of_a_stall_row` in `tests/test_edge_return_writer.py`: a run of `[EdgeReturnReading(-12, 6), EdgeReturnReading(-5012, -5012, stall=True)]` reads back (with `csv.DictReader`) with the second row's `stop_counts` `"-5012"` and its four edge cells `""`.
+- [x] Test `test_edge_return_stops_on_a_stall_and_flags_the_reading` in `tests/test_edge_return_routine.py`: on `SimGalil(trip_at=-3, release_at=6, slip_on_home={3: 5000})`, a 5-cycle run on A returns `ok is False`. It has exactly 3 readings: the first two with `stall is False` and the third with `stall is True` and `stop_counts` 5000 below the second's. The message equals the format in step 2.
+- [x] Test `test_a_stalled_cycle_moves_nothing_after_its_stop` in `tests/test_edge_return_routine.py`: in the same run, `sim.calls` holds no `move_relative`, `sample_home_sweep`, `home`, `define_zero` or `define_encoder_zero` after the third `home` call. The same holds with `creep_mode="sweep"`.
+- [x] Test `test_a_slip_under_the_threshold_is_not_a_stall` in `tests/test_edge_return_routine.py`: with `slip_on_home={3: 999}`, the 5-cycle run returns `ok is True` with 5 readings, none flagged.
+- [x] Test `test_edge_return_csv_blanks_the_edge_cells_of_a_stall_row` in `tests/test_edge_return_writer.py`: a run of `[EdgeReturnReading(-12, 6), EdgeReturnReading(-5012, -5012, stall=True)]` reads back (with `csv.DictReader`) with the second row's `stop_counts` `"-5012"` and its four edge cells `""`.
 
 **What tests may fake:** the Galil (`SimGalil`). The routine, `is_stall` and the writer are real; CSVs go to `tmp_path`.
 
@@ -49,3 +49,10 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16:** Implemented stall detection and immediate run stop in `EdgeReturnRoutine.run` (`src/rbl/hardware/galil_workers.py`), added `stall: bool = field(default=False, compare=False)` to `EdgeReturnReading` (`src/rbl/hardware/edge_return.py`), blanked the four edge cells on stall rows in `write_edge_return_csv` (`src/rbl/services/edge_return_writer.py`), and documented the stall stop in `galil_workers.py`.
+  - Criterion 1 proved by `tests/test_edge_return_routine.py::test_edge_return_stops_on_a_stall_and_flags_the_reading`.
+  - Criterion 2 proved by `tests/test_edge_return_routine.py::test_a_stalled_cycle_moves_nothing_after_its_stop`.
+  - Criterion 3 proved by `tests/test_edge_return_routine.py::test_a_slip_under_the_threshold_is_not_a_stall`.
+  - Criterion 4 proved by `tests/test_edge_return_writer.py::test_edge_return_csv_blanks_the_edge_cells_of_a_stall_row`.
+  - PR #272 CI (`lint` and `test (3.14)`) passed.
