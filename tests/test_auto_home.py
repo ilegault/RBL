@@ -476,7 +476,9 @@ class TestMotorTabAutoHome:
                 self.started = True
 
         monkeypatch.setattr(mt, "GalilPollWorker", FakePollWorker)
-        tab._set_buttons_connected(False)
+        tab.btn_connect.click()  # disconnect via public UI so buttons start disabled
+        assert not tab.btn_auto_home_seq.isEnabled()
+        tab.galil.connected = False
         tab.galil.model_info.return_value = "DMC4103"
         tab.galil.get_soft_limits.return_value = {
             "forward_counts": 500000,
@@ -490,7 +492,7 @@ class TestMotorTabAutoHome:
 
         tab.galil.get_home_velocity.side_effect = fake_hv
 
-        tab._do_connect()
+        tab.btn_connect.click()  # triggers _do_connect()
 
         lines = [
             ln.split("] ", 1)[1] if ln.startswith("[") and "] " in ln else ln
