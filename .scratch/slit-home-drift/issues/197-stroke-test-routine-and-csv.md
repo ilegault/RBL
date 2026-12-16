@@ -1,6 +1,6 @@
 # 197: Stroke test routine, a realistic forward limit in the simulator, and the stroke CSV
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -48,12 +48,12 @@ The stroke test moves an axis from limit to limit at 1800 cps, so each leg runs 
 
 ## Acceptance criteria
 
-- [ ] Test `test_sim_forward_limit_stops_a_long_move_with_decel_overshoot` in `tests/test_sim_galil_home.py`: on `SimGalil(axes="C", start_at=0, trip_at=-3, release_at=6, reverse_trip_at=-10, reverse_release_at=-2, forward_trip_at=15000, decel_counts_per_sec2=25600)` after `sim.set_speed("C", 1800)`, `move_relative("C", 100000)` leaves `get_position("C") == 15063`, stop code 2 and `forward_switch` tripped. A second positive move raises `GalilError` with code 22. `move_relative("C", -100000)` leaves position `-73`, stop code 3, `forward_switch` clear and `reverse_switch` tripped.
-- [ ] Test `test_sim_soft_limit_stops_a_move_with_the_switch_clear` in `tests/test_sim_galil_home.py`: the same slit with `forward_soft_limit=12000` stops a `+100000` move at `12063` with stop code 2 and `forward_switch` clear.
-- [ ] Test `test_stroke_test_records_both_stops_each_cycle` in `tests/test_stroke_test_routine.py` (new file): on the slit from the first criterion, `StrokeTestRoutine(sim, "C", 3).run()` returns `(True, "C: 3 stroke cycles at 1800 cps", readings)` with three `StrokeReading(15063, 2, -73, 3)`. Every `set_speed` in `sim.calls` is 1800, and there is no `home`, `define_zero` or `define_encoder_zero` call.
-- [ ] Test `test_stroke_test_fails_on_a_soft_limit_stop` in `tests/test_stroke_test_routine.py`: with `forward_soft_limit=12000`, the run returns `ok is False`, no readings, and the message `"C: out leg of cycle 1 came to rest at 12063 cts without the forward limit (stop code 2) — check the soft limit FL"`.
-- [ ] Test `test_stroke_test_stops_on_a_stall` in `tests/test_stroke_test_routine.py`: with `slip_on_move={3: 5000}` (the second cycle's out leg), a 5-cycle run returns `ok is False` with 2 readings. The second has `stall is True`, `reverse_stop_counts is None` and a forward stop 5000 above the first's. `sim.calls` has no `move_relative` after the third.
-- [ ] Test `test_stroke_csv_columns_and_cells` in `tests/test_stroke_test_writer.py` (new file): `STROKE_CSV_COLUMNS` equals the list in step 10. Writing `[StrokeReading(15063, 2, -73, 3), StrokeReading(20063, 2, None, None, stall=True)]` for axis C with `paired_axis="A"` and `run_end_reason="x"` into `tmp_path` reads back (with `csv.DictReader`) as rows with `slit` `"Y+"`, `speed_cps` `"1800"`, cycles `"1"` and `"2"`, stall `"0"` then `"1"`, the second row's reverse cells `""`, and `paired_axis` `"A"` on both.
+- [x] Test `test_sim_forward_limit_stops_a_long_move_with_decel_overshoot` in `tests/test_sim_galil_home.py`: on `SimGalil(axes="C", start_at=0, trip_at=-3, release_at=6, reverse_trip_at=-10, reverse_release_at=-2, forward_trip_at=15000, decel_counts_per_sec2=25600)` after `sim.set_speed("C", 1800)`, `move_relative("C", 100000)` leaves `get_position("C") == 15063`, stop code 2 and `forward_switch` tripped. A second positive move raises `GalilError` with code 22. `move_relative("C", -100000)` leaves position `-73`, stop code 3, `forward_switch` clear and `reverse_switch` tripped.
+- [x] Test `test_sim_soft_limit_stops_a_move_with_the_switch_clear` in `tests/test_sim_galil_home.py`: the same slit with `forward_soft_limit=12000` stops a `+100000` move at `12063` with stop code 2 and `forward_switch` clear.
+- [x] Test `test_stroke_test_records_both_stops_each_cycle` in `tests/test_stroke_test_routine.py` (new file): on the slit from the first criterion, `StrokeTestRoutine(sim, "C", 3).run()` returns `(True, "C: 3 stroke cycles at 1800 cps", readings)` with three `StrokeReading(15063, 2, -73, 3)`. Every `set_speed` in `sim.calls` is 1800, and there is no `home`, `define_zero` or `define_encoder_zero` call.
+- [x] Test `test_stroke_test_fails_on_a_soft_limit_stop` in `tests/test_stroke_test_routine.py`: with `forward_soft_limit=12000`, the run returns `ok is False`, no readings, and the message `"C: out leg of cycle 1 came to rest at 12063 cts without the forward limit (stop code 2) — check the soft limit FL"`.
+- [x] Test `test_stroke_test_stops_on_a_stall` in `tests/test_stroke_test_routine.py`: with `slip_on_move={3: 5000}` (the second cycle's out leg), a 5-cycle run returns `ok is False` with 2 readings. The second has `stall is True`, `reverse_stop_counts is None` and a forward stop 5000 above the first's. `sim.calls` has no `move_relative` after the third.
+- [x] Test `test_stroke_csv_columns_and_cells` in `tests/test_stroke_test_writer.py` (new file): `STROKE_CSV_COLUMNS` equals the list in step 10. Writing `[StrokeReading(15063, 2, -73, 3), StrokeReading(20063, 2, None, None, stall=True)]` for axis C with `paired_axis="A"` and `run_end_reason="x"` into `tmp_path` reads back (with `csv.DictReader`) as rows with `slit` `"Y+"`, `speed_cps` `"1800"`, cycles `"1"` and `"2"`, stall `"0"` then `"1"`, the second row's reverse cells `""`, and `paired_axis` `"A"` on both.
 
 **What tests may fake:** the Galil, and only with `SimGalil` (the realistic slit above, not a MagicMock), so the routine is tested against limit behaviour like the bench's. Files go to `tmp_path`. The routine, the readings and the writer are real.
 
@@ -71,3 +71,19 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-16 — Done (PR #271)
+
+Built:
+- Extended `tests/sim_slit.py` (`SimSlit` / `SimGalil`) with optional `forward_trip_at`, `forward_release_at`, `decel_counts_per_sec2`, `forward_soft_limit`, and `slip_on_move` (all defaulting to off).
+- Added stroke-test constants (`STROKE_TEST_SPEED_COUNTS_PER_SEC`, `STROKE_TEST_MOVE_COUNTS`, `STROKE_TEST_LEG_TIMEOUT_S`, `STROKE_TEST_DEFAULT_CYCLES`) to `src/rbl/config/hardware_config.py`.
+- Created `src/rbl/hardware/stroke_test.py` (`StrokeReading`) and added `StrokeTestRoutine` and `StrokeTestWorker` to `src/rbl/hardware/galil_workers.py`.
+- Created `src/rbl/services/stroke_test_writer.py` (`STROKE_CSV_COLUMNS`, `write_stroke_test_csv`).
+
+Proving tests (all passing locally and in CI on PR #271):
+- Forward limit + decel overshoot + GalilError 22 + reverse limit: `tests/test_sim_galil_home.py::test_sim_forward_limit_stops_a_long_move_with_decel_overshoot`
+- Soft limit `FL` stop with switch clear: `tests/test_sim_galil_home.py::test_sim_soft_limit_stops_a_move_with_the_switch_clear`
+- Stroke test records both stops at 1800 cps without homing/zeroing: `tests/test_stroke_test_routine.py::test_stroke_test_records_both_stops_each_cycle`
+- Stroke test fails cleanly on soft-limit stop: `tests/test_stroke_test_routine.py::test_stroke_test_fails_on_a_soft_limit_stop`
+- Stroke test stops on a stall with `stall=True` and `reverse_stop_counts=None`: `tests/test_stroke_test_routine.py::test_stroke_test_stops_on_a_stall`
+- Stroke CSV columns and cell values: `tests/test_stroke_test_writer.py::test_stroke_csv_columns_and_cells`

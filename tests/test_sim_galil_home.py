@@ -59,3 +59,53 @@ def test_sim_hm_loses_steps_on_the_chosen_call():
     assert ("define_encoder_zero", ("A",)) in g.calls
     assert g.slits["A"].zeroed_at == zeroed_before
     assert g.get_position("A") == pos_before
+
+
+def test_sim_forward_limit_stops_a_long_move_with_decel_overshoot():
+    sim = SimGalil(
+        axes="C",
+        start_at=0,
+        trip_at=-3,
+        release_at=6,
+        reverse_trip_at=-10,
+        reverse_release_at=-2,
+        forward_trip_at=15000,
+        decel_counts_per_sec2=25600,
+    )
+    sim.set_speed("C", 1800)
+    sim.move_relative("C", 100000)
+
+    assert sim.get_position("C") == 15063
+    assert sim.get_stop_code("C") == 2
+    assert sim.get_switch_states("C")["forward_switch"] is True
+
+    with pytest.raises(GalilError) as exc:
+        sim.move_relative("C", 100)
+    assert exc.value.code == 22
+
+    sim.move_relative("C", -100000)
+    assert sim.get_position("C") == -73
+    assert sim.get_stop_code("C") == 3
+    sw = sim.get_switch_states("C")
+    assert sw["forward_switch"] is False
+    assert sw["reverse_switch"] is True
+
+
+def test_sim_soft_limit_stops_a_move_with_the_switch_clear():
+    sim = SimGalil(
+        axes="C",
+        start_at=0,
+        trip_at=-3,
+        release_at=6,
+        reverse_trip_at=-10,
+        reverse_release_at=-2,
+        forward_trip_at=15000,
+        forward_soft_limit=12000,
+        decel_counts_per_sec2=25600,
+    )
+    sim.set_speed("C", 1800)
+    sim.move_relative("C", 100000)
+
+    assert sim.get_position("C") == 12063
+    assert sim.get_stop_code("C") == 2
+    assert sim.get_switch_states("C")["forward_switch"] is False

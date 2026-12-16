@@ -45,6 +45,15 @@ jumps by more than `STALL_THRESHOLD_COUNTS` from the cycle before, the routine
 flags that reading as a stall and returns immediately without creeping or
 moving the axis further, so a stalled jaw is never driven again unattended
 (ADR 0012 decision 8).
+
+STROKE TEST (ADR 0012 decision 7)
+---------------------------------
+`StrokeTestRoutine` measures limit-to-limit repeatability at
+`STROKE_TEST_SPEED_COUNTS_PER_SEC` (1800 cps). Each cycle moves out until the
+forward limit stops the axis (`forward_stop_counts`), checks for a stall against
+the cycle before, then moves in until the reverse limit stops it
+(`reverse_stop_counts`) and checks for a reverse stall. It never calls `home`,
+`define_zero`, or `define_encoder_zero`.
 """
 import time
 from collections.abc import Callable
@@ -57,6 +66,7 @@ from rbl.config import hardware_config as SC
 from rbl.hardware.edge_return import EdgeReturnReading
 from rbl.hardware.galil_driver import GalilController
 from rbl.hardware.stall import is_stall
+from rbl.hardware.stroke_test import StrokeReading
 from rbl.hardware.switch_map import (
     SwitchMapRow,
     find_switch_edges,
@@ -878,6 +888,213 @@ class EdgeReturnWorker(QThread):
             cancelled=lambda: self._cancelled,
             out_speed=self.out_speed,
             creep_mode=self.creep_mode,
+        )
+        ok, msg, readings = routine.run()
+        self.done.emit(ok, msg, readings)
+
+
+# ─── Stroke test (limit-to-limit at 1800 cps) ────────────────────────────────
+
+
+class StrokeTestRoutine:
+    """Move an axis limit-to-limit at 1800 cps and record both stops per cycle.
+
+    Never calls `home`, `define_zero`, or `define_encoder_zero`, and never
+    raises. Uses `AxisHomeRoutine` only for `wait_at_rest` and
+    `_restore_speeds`.
+    """
+
+    def __init__(
+        self,
+        galil: GalilController,
+        axis: str,
+        cycles: int = SC.STROKE_TEST_DEFAULT_CYCLES,
+        progress=None,
+        cancelled=None,
+        clock: Callable[[], datetime] = datetime.now,
+    ):
+        self.galil = galil
+        self.axis = axis
+        self.cycles = cycles
+        self._progress = progress or (lambda _msg: None)
+        self._cancelled = cancelled or (lambda: False)
+        self._clock = clock
+
+    def run(self) -> tuple[bool, str, list[StrokeReading]]:
+        """Run all stroke cycles and return (success, message, readings). Never raises."""
+        g, axis = self.galil, self.axis
+        readings: list[StrokeReading] = []
+        home = AxisHomeRoutine(g, axis, self._progress, self._cancelled)
+        try:
+            if g.get_switch_states(axis)["forward_switch"]:
+                return (
+                    False,
+                    f"{axis}: on the forward limit — move it off before a stroke test",
+                    readings,
+                )
+
+            for k in range(1, self.cycles + 1):
+                if self._cancelled():
+                    return (
+                        False,
+                        f"{axis}: stroke test cancelled after {k - 1} cycles",
+                        readings,
+                    )
+
+                # Out leg
+                g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)
+                g.move_relative(axis, SC.STROKE_TEST_MOVE_COUNTS)
+                ok, rest_msg = home.wait_at_rest(timeout=SC.STROKE_TEST_LEG_TIMEOUT_S)
+                if not ok:
+                    if self._cancelled():
+                        g.stop(axis)
+                        return (
+                            False,
+                            f"{axis}: stroke test cancelled after {k - 1} cycles",
+                            readings,
+                        )
+                    if rest_msg:
+                        return False, f"{axis}: {rest_msg}", readings
+                    return (
+                        False,
+                        f"{axis}: timeout on the out leg of cycle {k}/{self.cycles}",
+                        readings,
+                    )
+
+                sw = g.get_switch_states(axis)
+                fcode = g.get_stop_code(axis)
+                fwd = g.get_position(axis)
+                if not sw["forward_switch"]:
+                    return (
+                        False,
+                        f"{axis}: out leg of cycle {k} came to rest at {fwd} cts "
+                        f"without the forward limit (stop code {fcode}) — check the soft limit FL",
+                        readings,
+                    )
+
+                if readings and is_stall(readings[-1].forward_stop_counts, fwd):
+                    prev_fwd = readings[-1].forward_stop_counts
+                    readings.append(
+                        StrokeReading(
+                            fwd,
+                            fcode,
+                            None,
+                            None,
+                            stall=True,
+                            ended_at=self._clock(),
+                        )
+                    )
+                    return (
+                        False,
+                        f"{axis}: stall on cycle {k}/{self.cycles} — forward stop at {fwd} cts, "
+                        f"{fwd - prev_fwd:+d} cts from the cycle before "
+                        f"(over {SC.STALL_THRESHOLD_COUNTS}) — run stopped",
+                        readings,
+                    )
+
+                # In leg
+                g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)
+                g.move_relative(axis, -SC.STROKE_TEST_MOVE_COUNTS)
+                ok, rest_msg = home.wait_at_rest(timeout=SC.STROKE_TEST_LEG_TIMEOUT_S)
+                if not ok:
+                    if self._cancelled():
+                        g.stop(axis)
+                        return (
+                            False,
+                            f"{axis}: stroke test cancelled after {k - 1} cycles",
+                            readings,
+                        )
+                    if rest_msg:
+                        return False, f"{axis}: {rest_msg}", readings
+                    return (
+                        False,
+                        f"{axis}: timeout on the in leg of cycle {k}/{self.cycles}",
+                        readings,
+                    )
+
+                sw = g.get_switch_states(axis)
+                rcode = g.get_stop_code(axis)
+                rev = g.get_position(axis)
+                if not sw["reverse_switch"]:
+                    return (
+                        False,
+                        f"{axis}: in leg of cycle {k} came to rest at {rev} cts "
+                        f"without the reverse limit (stop code {rcode})",
+                        readings,
+                    )
+
+                if (
+                    readings
+                    and (prev_rev := readings[-1].reverse_stop_counts) is not None
+                    and is_stall(prev_rev, rev)
+                ):
+                    readings.append(
+                        StrokeReading(
+                            fwd,
+                            fcode,
+                            rev,
+                            rcode,
+                            stall=True,
+                            ended_at=self._clock(),
+                        )
+                    )
+                    return (
+                        False,
+                        f"{axis}: stall on cycle {k}/{self.cycles} — reverse stop at {rev} cts, "
+                        f"{rev - prev_rev:+d} cts from the cycle before "
+                        f"(over {SC.STALL_THRESHOLD_COUNTS}) — run stopped",
+                        readings,
+                    )
+
+                readings.append(
+                    StrokeReading(fwd, fcode, rev, rcode, ended_at=self._clock())
+                )
+                self._progress(
+                    f"{axis}: cycle {k}/{self.cycles} — forward stop {fwd} cts, "
+                    f"reverse stop {rev} cts"
+                )
+
+            return (
+                True,
+                f"{axis}: {self.cycles} stroke cycles at "
+                f"{SC.STROKE_TEST_SPEED_COUNTS_PER_SEC} cps",
+                readings,
+            )
+        except Exception as e:
+            return False, f"{axis}: stroke test error — {e}", readings
+        finally:
+            home._restore_speeds()
+
+
+class StrokeTestWorker(QThread):
+    """`StrokeTestRoutine` for one axis, on its own thread."""
+
+    progress = Signal(str)
+    done = Signal(bool, str, list)
+
+    def __init__(
+        self,
+        galil: GalilController,
+        axis: str,
+        cycles: int = SC.STROKE_TEST_DEFAULT_CYCLES,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.galil = galil
+        self.axis = axis
+        self.cycles = cycles
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        routine = StrokeTestRoutine(
+            self.galil,
+            self.axis,
+            self.cycles,
+            progress=self.progress.emit,
+            cancelled=lambda: self._cancelled,
         )
         ok, msg, readings = routine.run()
         self.done.emit(ok, msg, readings)

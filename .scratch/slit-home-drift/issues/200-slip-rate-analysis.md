@@ -1,6 +1,6 @@
 # 200: Slip-rate analysis
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -38,11 +38,11 @@ New `src/rbl/hardware/slip_rate.py`. Pure functions, plus a `main` that reads fi
 
 ## Acceptance criteria
 
-- [ ] Test `test_stroke_legs_give_signed_rates_and_skip_stalls` in `tests/test_slip_rate.py` (new file): with `S = 12600.0` and rows (cycle, forward, reverse, stall) `(1, 12600, 0, 0)`, `(2, 12613, 1, 0)`, `(3, 12614, 2, 0)`, `(4, 17614, "", 1)`, the out rates are `approx([13/12600, 13/12600])` and the in rates are `approx([0.0, 12/12600, 12/12600])`. `rate_entry` of the in rates has `rate == approx(8/12600)`, `spread == approx((12/12600) / sqrt(3))` and `legs == 3`.
-- [ ] Test `test_edge_return_in_rate_at_900` in `tests/test_slip_rate.py`: rows at pass 900 and out 1800 with `out_counts` 2000 and (cycle, stop, edge) `(1, -12, 6)`, `(2, -15, 4)`, `(3, -17, 3)`, with `out_rate_1800 = 0.001`, give `approx([5/2021, 4/2021])`. Adding a fourth cycle `(4, -5017, 2)` (a stall jump) adds no rate. Rows at pass speed 600 are ignored.
-- [ ] Test `test_rate_entry_needs_two_legs` in `tests/test_slip_rate.py`: `rate_entry([0.001], "2026-12-20", ("a.csv",)) is None`. `format_entry(("A", 1800, "out"), SlipRate(0.0010317460317, 0.0, 2, "2026-12-20", ("s.csv",)))` equals `'    ("A", 1800, "out"): SlipRate(rate=0.0010317460, spread=0.0000000000, legs=2, date="2026-12-20", sources=(\'s.csv\',)),'`.
-- [ ] Test `test_main_prints_config_entries_for_real_csv_files` in `tests/test_slip_rate.py`: the rows from the first two criteria, written to `tmp_path` as `stroke_test_A_x.csv` and `edge_return_A_y.csv` with the full column lists, plus a third CSV with an unrelated header, run with `main([...paths], true_strokes={"A": TrueStroke(12600 / SC.STEPS_PER_MM["A"], "2026-12-20", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))}, slip_rates={}, today=date(2026, 12, 20))` (stdout captured with `capsys`). It returns 0 and prints, in order: the skip line for the third file, then entries for A `1800 out`, `1800 in` and `900 in`. The `900 in` line equals `format_entry(("A", 900, "in"), rate_entry(edge_return_in_rates_900(<the edge rows>, 13 / 12600), "2026-12-20", ("edge_return_A_y.csv",)))`, which proves it used the out rate from the same run. The two 1800 lines' `sources` are `('stroke_test_A_x.csv',)`.
-- [ ] Test `test_main_says_why_a_rate_is_missing` in `tests/test_slip_rate.py`: with `true_strokes={}`, the same stroke file prints `# A: no true stroke in slit_calibration.TRUE_STROKES — 1800 rates skipped` and `# A 900 in: no out rate at 1800 — skipped`.
+- [x] Test `test_stroke_legs_give_signed_rates_and_skip_stalls` in `tests/test_slip_rate.py` (new file): with `S = 12600.0` and rows (cycle, forward, reverse, stall) `(1, 12600, 0, 0)`, `(2, 12613, 1, 0)`, `(3, 12614, 2, 0)`, `(4, 17614, "", 1)`, the out rates are `approx([13/12600, 13/12600])` and the in rates are `approx([0.0, 12/12600, 12/12600])`. `rate_entry` of the in rates has `rate == approx(8/12600)`, `spread == approx((12/12600) / sqrt(3))` and `legs == 3`.
+- [x] Test `test_edge_return_in_rate_at_900` in `tests/test_slip_rate.py`: rows at pass 900 and out 1800 with `out_counts` 2000 and (cycle, stop, edge) `(1, -12, 6)`, `(2, -15, 4)`, `(3, -17, 3)`, with `out_rate_1800 = 0.001`, give `approx([5/2021, 4/2021])`. Adding a fourth cycle `(4, -5017, 2)` (a stall jump) adds no rate. Rows at pass speed 600 are ignored.
+- [x] Test `test_rate_entry_needs_two_legs` in `tests/test_slip_rate.py`: `rate_entry([0.001], "2026-12-20", ("a.csv",)) is None`. `format_entry(("A", 1800, "out"), SlipRate(0.0010317460317, 0.0, 2, "2026-12-20", ("s.csv",)))` equals `'    ("A", 1800, "out"): SlipRate(rate=0.0010317460, spread=0.0000000000, legs=2, date="2026-12-20", sources=(\'s.csv\',)),'`.
+- [x] Test `test_main_prints_config_entries_for_real_csv_files` in `tests/test_slip_rate.py`: the rows from the first two criteria, written to `tmp_path` as `stroke_test_A_x.csv` and `edge_return_A_y.csv` with the full column lists, plus a third CSV with an unrelated header, run with `main([...paths], true_strokes={"A": TrueStroke(12600 / SC.STEPS_PER_MM["A"], "2026-12-20", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))}, slip_rates={}, today=date(2026, 12, 20))` (stdout captured with `capsys`). It returns 0 and prints, in order: the skip line for the third file, then entries for A `1800 out`, `1800 in` and `900 in`. The `900 in` line equals `format_entry(("A", 900, "in"), rate_entry(edge_return_in_rates_900(<the edge rows>, 13 / 12600), "2026-12-20", ("edge_return_A_y.csv",)))`, which proves it used the out rate from the same run. The two 1800 lines' `sources` are `('stroke_test_A_x.csv',)`.
+- [x] Test `test_main_says_why_a_rate_is_missing` in `tests/test_slip_rate.py`: with `true_strokes={}`, the same stroke file prints `# A: no true stroke in slit_calibration.TRUE_STROKES — 1800 rates skipped` and `# A 900 in: no out rate at 1800 — skipped`.
 
 **What tests may fake:** nothing beyond `tmp_path` and `capsys`. Pure functions and real CSV files.
 
@@ -60,3 +60,11 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16 (done):** Built `src/rbl/hardware/slip_rate.py` (`stroke_leg_rates`, `edge_return_in_rates_900`, `rate_entry`, `format_entry`, `main`) with pure and CLI tests in `tests/test_slip_rate.py` (PR #274).
+  - Criterion 1 proved by `test_stroke_legs_give_signed_rates_and_skip_stalls`
+  - Criterion 2 proved by `test_edge_return_in_rate_at_900`
+  - Criterion 3 proved by `test_rate_entry_needs_two_legs`
+  - Criterion 4 proved by `test_main_prints_config_entries_for_real_csv_files`
+  - Criterion 5 proved by `test_main_says_why_a_rate_is_missing`
+  - Additional coverage of `--date` and fallback to `slip_rates` in `test_main_uses_date_flag_and_existing_slip_rate_for_900`.

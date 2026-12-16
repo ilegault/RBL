@@ -139,6 +139,13 @@ HOME_ACCEPTED_STOP_CODES = (3, 10)  # ADR 0010: reverse limit (3) or HM end (10)
 # ADR 0012: a stop position that moves more than this from the same stop before is a stall
 STALL_THRESHOLD_COUNTS = 1000
 
+# Stroke test (ADR 0012 decision 7): limit-to-limit legs at 1800 cps without homing
+# or zeroing; move distance is longer than any slit's travel so a limit ends each leg.
+STROKE_TEST_SPEED_COUNTS_PER_SEC = 1800
+STROKE_TEST_MOVE_COUNTS = 100_000
+STROKE_TEST_LEG_TIMEOUT_S = 90.0
+STROKE_TEST_DEFAULT_CYCLES = 10
+
 # Slits tab persisted defaults (ADR 0012 decisions 6 and 9): Auto-Home All
 # runs non-opposing pairs (A+C, then B+D) by default, and estimated drift turns
 # amber above 0.1 mm until the operator changes the threshold on screen.
