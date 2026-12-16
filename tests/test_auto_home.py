@@ -674,6 +674,91 @@ class TestMotorTabAutoHome:
         assert tab.btn_auto_home_seq.isEnabled()
         assert tab.lbl_conn_status.text() == "● Connected"
 
+    def test_axis_panel_shows_estimated_drift_and_turns_amber(self, tab, monkeypatch):
+        from rbl.gui import theme
+        from rbl.hardware.estimated_drift import DriftEstimate
+
+        state = {"pos": 0, "moving": False, "enabled": True, "switches": _switches()}
+        monkeypatch.setattr(
+            tab.beamline, "estimated_drift", lambda _axis: DriftEstimate(50.0, 5.0)
+        )
+        tab.axes["A"].update_state(state)
+        assert tab.axes["A"].lbl_drift.text() == "Est. drift: +50 ± 5 cts (+0.079 mm)"
+        assert tab.axes["A"].lbl_drift.styleSheet() == theme.status_label(
+            theme.NEUTRAL, bold=False
+        )
+
+        tab.spn_rehome_threshold.setValue(0.05)
+        tab.axes["A"].update_state(state)
+        assert tab.axes["A"].lbl_drift.styleSheet() == theme.status_label(theme.WARN)
+
+        monkeypatch.setattr(tab.beamline, "estimated_drift", lambda _axis: None)
+        tab.axes["A"].update_state(state)
+        assert tab.axes["A"].lbl_drift.text() == "Est. drift: unknown"
+
+    def test_rehome_threshold_box_defaults_and_persists(self, qapp):
+        from rbl.config import slit_settings_store
+        from rbl.config.slit_settings_store import SlitSettings
+        from rbl.gui.motor_tab import MotorTab
+        from rbl.state.beamline import Beamline
+
+        tab1 = MotorTab(Beamline())
+        assert tab1.spn_rehome_threshold.value() == pytest.approx(0.1)
+
+        tab1.spn_rehome_threshold.setValue(0.25)
+        assert slit_settings_store.load_settings()[0] == SlitSettings(
+            auto_home_paired=True, rehome_threshold_mm=0.25
+        )
+        assert tab1.beamline.rehome_threshold_mm() == pytest.approx(0.25)
+
+        tab2 = MotorTab(Beamline())
+        assert tab2.spn_rehome_threshold.value() == pytest.approx(0.25)
+        assert tab2.beamline.rehome_threshold_mm() == pytest.approx(0.25)
+
+    def test_jog_feeds_estimated_drift_via_commanded_position(self, qapp, monkeypatch):
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.config import slit_calibration
+        from rbl.config.slit_calibration import SlipRate
+        from rbl.gui.motor_tab import MotorTab
+        from rbl.hardware.estimated_drift import DriftEstimate
+        from rbl.state.beamline import Beamline
+
+        class FakeWorker(QObject):
+            state = Signal(dict)
+            warning = Signal(str)
+            error = Signal(str)
+
+        monkeypatch.setattr(
+            slit_calibration,
+            "SLIP_RATES",
+            {("A", 1800, "out"): SlipRate(0.001, 0.0002, 20, "d", ("s",))},
+        )
+        beamline = Beamline()
+        galil = _galil(moving=False)
+        galil.get_position.return_value = 0
+        beamline.galil = galil
+        t = MotorTab(beamline)
+        t.raw_state_changed.connect(beamline.ingest_motor_poll)
+        worker = FakeWorker()
+        t.wire_poll_worker(worker)
+
+        beamline.mark_zeroed("A")
+        t.axes["A"].btn_jog_pos.pressed.emit()
+        galil.jog_start.assert_called_once_with("A", 1800)
+
+        worker.state.emit(
+            {"A": {"pos": 2000, "moving": True, "switches": _switches(), "enabled": True}}
+        )
+        worker.state.emit(
+            {"A": {"pos": 3000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+
+        assert beamline.estimated_drift("A") == DriftEstimate(
+            pytest.approx(3.0), pytest.approx(0.6)
+        )
+        assert t.axes["A"].lbl_drift.text() == "Est. drift: +3 ± 1 cts (+0.005 mm)"
+
 
 class TestHmHoming:
     """NEC's HM homing procedure (ADR 0010, ADR 0012): pre-home move if on

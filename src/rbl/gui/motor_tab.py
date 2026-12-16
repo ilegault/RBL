@@ -60,6 +60,7 @@ runs it locks that axis's motion controls, the auto-home button, the
 edge-return button, and the Approach speed box, and refuses to start alongside
 any homing or edge-return run.
 """
+import dataclasses
 from collections.abc import Sequence
 
 from PySide6.QtCore import Signal
@@ -79,9 +80,10 @@ from PySide6.QtWidgets import (
 )
 
 from rbl.config import hardware_config as SC
+from rbl.config import slit_settings_store
 from rbl.gui import theme
 from rbl.gui.widgets.command_console import HistoryLineEdit, LogPane
-from rbl.gui.widgets.inputs import NoScrollComboBox, QuietDoubleSpinBox
+from rbl.gui.widgets.inputs import NoScrollComboBox, QuietDoubleSpinBox, unit_row
 from rbl.hardware.edge_return import analyse_edge_returns, summary_line
 from rbl.hardware.galil_driver import GalilController, GalilError
 from rbl.hardware.galil_workers import (
@@ -185,9 +187,12 @@ class AxisControls(QGroupBox):
         self.lbl_status = QLabel("Disconnected")
         self.lbl_status.setStyleSheet("color: #888;")
         self.lbl_info   = QLabel("F:— R:— H:—  |  BL:— FL:—")
+        self.lbl_drift  = QLabel("Est. drift: unknown")
+        self.lbl_drift.setStyleSheet(theme.status_label(theme.NEUTRAL, bold=False))
         status_form.addRow("Position:", self.lbl_pos)
         status_form.addRow("Status:",   self.lbl_status)
         status_form.addRow("Sw/Lim:",   self.lbl_info)
+        status_form.addRow(self.lbl_drift)
         main_layout.addLayout(status_form)
 
         # --- Full-mode-only controls (hidden in simple mode) -------------
@@ -426,7 +431,7 @@ class AxisControls(QGroupBox):
             btn_h       = 0
             spn_h       = 0
 
-        for lbl in (self.lbl_pos, self.lbl_info):
+        for lbl in (self.lbl_pos, self.lbl_info, self.lbl_drift):
             lbl.setFont(label_font)
         self.lbl_status.setFont(status_font)
 
@@ -453,9 +458,11 @@ class AxisControls(QGroupBox):
                          f"   (Jog − on a zeroed axis stops at home)")
                 self.beamline.move_axis_counts(self.axis, 0)
                 return
-            speed = self.beamline.slit_speed_cps(self.axis) * (1 if direction > 0 else -1)
+            speed_cps = self.beamline.slit_speed_cps(self.axis)
+            speed = speed_cps * (1 if direction > 0 else -1)
             prefix = "," * "ABCD".index(self.axis)
             self.log(f"> JG {prefix}{speed} ; BG {self.axis}")
+            self.beamline.note_motion_started(self.axis, speed_cps)
             g.jog_start(self.axis, speed)
         except (GalilError, ConnectionError) as e:
             self.log(f"! {e}")
@@ -680,6 +687,27 @@ class AxisControls(QGroupBox):
         lim_part = current.split("|", 1)[1].strip() if "|" in current else "BL:— FL:—"
         self.lbl_info.setText(f"{sw_text}  |  {lim_part}")
 
+        drift = self.beamline.estimated_drift(self.axis)
+        if drift is None:
+            self.lbl_drift.setText("Est. drift: unknown")
+            self.lbl_drift.setStyleSheet(theme.status_label(theme.NEUTRAL, bold=False))
+        else:
+            c = drift.counts
+            s = drift.spread_counts
+            mm = c / SC.STEPS_PER_MM[self.axis]
+            self.lbl_drift.setText(
+                f"Est. drift: {round(c):+d} ± {round(s)} cts ({mm:+.3f} mm)"
+            )
+            threshold_cts = (
+                self.beamline.rehome_threshold_mm() * SC.STEPS_PER_MM[self.axis]
+            )
+            if abs(c) + s > threshold_cts:
+                self.lbl_drift.setStyleSheet(theme.status_label(theme.WARN))
+            else:
+                self.lbl_drift.setStyleSheet(
+                    theme.status_label(theme.NEUTRAL, bold=False)
+                )
+
     def update_soft_limits(self, fl_counts: int, bl_counts: int):
         current = self.lbl_info.text()
         sw_part = current.split("|", 1)[0].strip() if "|" in current else "F:— R:— H:—"
@@ -902,6 +930,28 @@ class MotorTab(QWidget):
         )
         self.btn_auto_home_seq.clicked.connect(self._start_auto_home)
         row.addWidget(self.btn_auto_home_seq, stretch=1)
+
+        settings, _ = slit_settings_store.load_settings()
+        self.beamline.set_rehome_threshold_mm(settings.rehome_threshold_mm)
+
+        lbl_threshold = QLabel("Re-home hint above")
+        self.spn_rehome_threshold = QuietDoubleSpinBox()
+        self.spn_rehome_threshold.setDecimals(3)
+        self.spn_rehome_threshold.setRange(0.001, 5.0)
+        self.spn_rehome_threshold.setSingleStep(0.01)
+        self.spn_rehome_threshold.setValue(settings.rehome_threshold_mm)
+        threshold_tip = (
+            "Each axis's estimated drift turns amber above this. "
+            "It never blocks anything."
+        )
+        lbl_threshold.setToolTip(threshold_tip)
+        self.spn_rehome_threshold.setToolTip(threshold_tip)
+        self.spn_rehome_threshold.valueChanged.connect(
+            self._on_rehome_threshold_changed
+        )
+        row.addWidget(lbl_threshold)
+        row.addLayout(unit_row(self.spn_rehome_threshold, "mm"))
+
         lay.addLayout(row)
 
         self.lbl_auto_home = QLabel(self._AUTO_HOME_STANDING)
@@ -910,6 +960,13 @@ class MotorTab(QWidget):
             theme.status_label(theme.NEUTRAL, bold=False) + "font-size: 12px;")
         lay.addWidget(self.lbl_auto_home)
         return box
+
+    def _on_rehome_threshold_changed(self, value: float) -> None:
+        self.beamline.set_rehome_threshold_mm(value)
+        current, _ = slit_settings_store.load_settings()
+        slit_settings_store.save_settings(
+            dataclasses.replace(current, rehome_threshold_mm=float(value))
+        )
 
     _EDGE_NOTE_STANDING = (
         "Moves the axis out and runs HM at the approach speed, cycle after cycle, "
@@ -1964,10 +2021,9 @@ class MotorTab(QWidget):
     # ---- Slots ---------------------------------------------------------------
 
     def _on_state(self, snapshot: dict):
+        self.raw_state_changed.emit(snapshot)
         for axis, axis_state in snapshot.items():
             self.axes[axis].update_state(axis_state)
-
-        self.raw_state_changed.emit(snapshot)
 
     def wire_poll_worker(self, worker: GalilPollWorker) -> None:
         worker.state.connect(self._on_state)
