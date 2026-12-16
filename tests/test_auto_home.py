@@ -855,6 +855,99 @@ class TestMotorTabAutoHome:
         ]
         assert len(log_lines) == 4
 
+    def test_auto_home_log_rows_use_estimates_taken_at_the_start(
+        self, tab, monkeypatch, tmp_path
+    ):
+        import csv
+
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.config import paths, slit_calibration
+        from rbl.config.slit_calibration import SlipRate
+        from rbl.hardware.estimated_drift import DriftEstimate
+        from rbl.hardware.galil_workers import HomeResult
+
+        monkeypatch.setattr(paths, "HOMING_DIR", tmp_path)
+        monkeypatch.setitem(
+            slit_calibration.SLIP_RATES,
+            ("A", 1800, "out"),
+            SlipRate(0.00104, 0.00022, 20, "d", ("s",)),
+        )
+        monkeypatch.setitem(
+            slit_calibration.SLIP_RATES,
+            ("A", 1800, "in"),
+            SlipRate(-0.0005, 0.0001, 20, "d", ("s",)),
+        )
+
+        tab.beamline.mark_zeroed("A")
+        tab.beamline.galil.get_position.return_value = 0
+        assert tab.beamline.move_axis_counts("A", 10000) is True
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 10000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        tab.beamline.galil.get_position.return_value = 10000
+        assert tab.beamline.move_axis_counts("A", 6000) is True
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 6000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        assert tab.beamline.estimated_drift("A") == DriftEstimate(
+            pytest.approx(12.4), pytest.approx(2.6)
+        )
+
+        created: list[object] = []
+
+        class FakeAutoHomeWorker(QObject):
+            progress = Signal(str)
+            axis_started = Signal(str)
+            axis_result = Signal(str, object)
+            axis_finished = Signal(str, bool, str)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset(), paired=False):
+                super().__init__(parent)
+                self.running = False
+                created.append(self)
+
+            def start(self):
+                self.running = True
+
+            def cancel(self):
+                pass
+
+            def isRunning(self):
+                return self.running
+
+        monkeypatch.setattr("rbl.gui.motor_tab.AutoHomeAllWorker", FakeAutoHomeWorker)
+        monkeypatch.setattr(
+            "rbl.gui.motor_tab.QMessageBox.warning",
+            staticmethod(lambda *a, **k: None),
+        )
+
+        tab.btn_auto_home_seq.click()
+        w = created[-1]
+
+        # Simulate A's home motion invalidating the live estimate before axis_result arrives.
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 2000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        assert tab.beamline.estimated_drift("A") is None
+
+        res_a = HomeResult("A", True, "A: homed", -4, 3, -4, ())
+        w.axis_result.emit("A", res_a)
+        w.axis_finished.emit("A", res_a.success, res_a.message)
+        w.running = False
+        w.done.emit(True, "Auto-home complete")
+
+        log_path = tmp_path / "homing_log.csv"
+        with open(log_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+
+        assert len(rows) == 1
+        assert rows[0]["axis"] == "A"
+        assert rows[0]["estimated_drift_counts"] == "12"
+        assert rows[0]["estimated_drift_spread_counts"] == "3"
+        assert rows[0]["travel_since_zero"] == "1800 out 10000; 1800 in 4000"
+
     def test_connect_logs_hv_for_every_axis(self, tab, monkeypatch):
         from rbl.gui import motor_tab as mt
         from rbl.hardware.galil_driver import GalilError
@@ -1595,3 +1688,177 @@ class TestHomeButton:
             if f"# Homing log: {log_path}" in ln
         ]
         assert len(log_lines) == 2
+
+    def test_homing_log_row_carries_the_estimate_from_before_the_home(
+        self, tab, monkeypatch, tmp_path
+    ):
+        import csv
+
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.config import paths, slit_calibration
+        from rbl.config.slit_calibration import SlipRate
+        from rbl.gui import motor_tab as mt
+        from rbl.hardware.estimated_drift import DriftEstimate
+        from rbl.hardware.galil_workers import HomeResult
+
+        monkeypatch.setattr(paths, "HOMING_DIR", tmp_path)
+        monkeypatch.setitem(
+            slit_calibration.SLIP_RATES,
+            ("A", 1800, "out"),
+            SlipRate(0.00104, 0.00022, 20, "d", ("s",)),
+        )
+        monkeypatch.setitem(
+            slit_calibration.SLIP_RATES,
+            ("A", 1800, "in"),
+            SlipRate(-0.0005, 0.0001, 20, "d", ("s",)),
+        )
+
+        tab.beamline.mark_zeroed("A")
+        tab.beamline.galil.get_position.return_value = 0
+        assert tab.beamline.move_axis_counts("A", 10000) is True
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 10000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        tab.beamline.galil.get_position.return_value = 10000
+        assert tab.beamline.move_axis_counts("A", 6000) is True
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 6000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        assert tab.beamline.estimated_drift("A") == DriftEstimate(
+            pytest.approx(12.4), pytest.approx(2.6)
+        )
+        assert tab.beamline.drift_travel("A") == {
+            (1800, "out"): 10000,
+            (1800, "in"): 4000,
+        }
+
+        made: list[object] = []
+
+        class FakeHomingWorker(QObject):
+            progress = Signal(str)
+            result = Signal(object)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axis, parent=None, zeroed=False):
+                super().__init__(parent)
+                self.running = False
+                made.append(self)
+
+            def start(self):
+                self.running = True
+
+            def isRunning(self):
+                return self.running
+
+            def cancel(self):
+                pass
+
+        monkeypatch.setattr(mt, "HomingWorker", FakeHomingWorker)
+        monkeypatch.setattr(
+            mt.QMessageBox, "warning", staticmethod(lambda *a, **k: None)
+        )
+
+        panel = tab.axes["A"]
+        panel.btn_home.click()
+        w = made[-1]
+
+        # A poll moves A during homing, invalidating the live estimate.
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 2000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        assert tab.beamline.estimated_drift("A") is None
+
+        res = HomeResult(
+            axis="A",
+            success=True,
+            message="A: homed",
+            stop_counts=-4,
+            stop_code=3,
+            home_drift_counts=-4,
+            warnings=(),
+        )
+        w.running = False
+        w.result.emit(res)
+        w.done.emit(True, res.message)
+
+        log_path = tmp_path / "homing_log.csv"
+        with open(log_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+
+        assert len(rows) == 1
+        assert rows[0]["estimated_drift_counts"] == "12"
+        assert rows[0]["estimated_drift_spread_counts"] == "3"
+        assert rows[0]["travel_since_zero"] == "1800 out 10000; 1800 in 4000"
+
+    def test_homing_log_row_is_blank_for_an_axis_that_was_not_zeroed(
+        self, tab, monkeypatch, tmp_path
+    ):
+        import csv
+
+        from PySide6.QtCore import QObject, Signal
+
+        from rbl.config import paths
+        from rbl.gui import motor_tab as mt
+        from rbl.hardware.galil_workers import HomeResult
+
+        monkeypatch.setattr(paths, "HOMING_DIR", tmp_path)
+        made: list[object] = []
+
+        class FakeHomingWorker(QObject):
+            progress = Signal(str)
+            result = Signal(object)
+            done = Signal(bool, str)
+
+            def __init__(self, galil, axis, parent=None, zeroed=False):
+                super().__init__(parent)
+                self.running = False
+                made.append(self)
+
+            def start(self):
+                self.running = True
+
+            def isRunning(self):
+                return self.running
+
+            def cancel(self):
+                pass
+
+        monkeypatch.setattr(mt, "HomingWorker", FakeHomingWorker)
+        monkeypatch.setattr(
+            mt.QMessageBox, "warning", staticmethod(lambda *a, **k: None)
+        )
+
+        # Even if the un-zeroed axis moved beforehand, its snapshot stays blank.
+        tab.beamline.galil.get_position.return_value = 0
+        assert tab.beamline.move_axis_counts("A", 1000) is True
+        tab.beamline.ingest_motor_poll(
+            {"A": {"pos": 1000, "moving": False, "switches": _switches(), "enabled": True}}
+        )
+        assert not tab.beamline.is_zeroed("A")
+
+        panel = tab.axes["A"]
+        panel.btn_home.click()
+        w = made[-1]
+
+        res = HomeResult(
+            axis="A",
+            success=True,
+            message="A: homed",
+            stop_counts=-4,
+            stop_code=3,
+            home_drift_counts=None,
+            warnings=(),
+        )
+        w.running = False
+        w.result.emit(res)
+        w.done.emit(True, res.message)
+
+        log_path = tmp_path / "homing_log.csv"
+        with open(log_path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+
+        assert len(rows) == 1
+        assert rows[0]["estimated_drift_counts"] == ""
+        assert rows[0]["estimated_drift_spread_counts"] == ""
+        assert rows[0]["travel_since_zero"] == ""
