@@ -40,7 +40,8 @@ written at the end, even after a failure or cancel, when at least two readings
 were collected.  An operator can also build a queue of runs with different
 axes, speeds, and creep modes to execute in order, or run non-opposing pairs
 (A+C or B+D) in parallel; any axis that hits a safety stop is skipped in later
-rows of that queue run.
+rows of that queue run, while a stall stops the partner, ends the queue,
+un-zeroes the stalled axis, and raises a dismissible banner (ADR 0012 decision 8).
 
 Any homing run locks its axis's jog/move/zero controls (a second command on a
 homing axis is the thing to prevent) but never its Stop, its Home button —
@@ -92,6 +93,7 @@ from rbl.services.edge_return_queue import (
     EdgeReturnQueueRow,
     axes_to_run,
     row_label,
+    run_stalled,
 )
 from rbl.services.edge_return_writer import write_edge_return_csv
 from rbl.services.switch_map_writer import write_switch_map_csv
@@ -1000,6 +1002,21 @@ class MotorTab(QWidget):
             theme.status_label(theme.NEUTRAL, bold=False) + "font-size: 12px;")
         lay.addWidget(self.lbl_edge_note)
 
+        banner_row = QHBoxLayout()
+        banner_row.setSpacing(6)
+        self.lbl_stall_banner = QLabel()
+        self.lbl_stall_banner.setWordWrap(True)
+        self.lbl_stall_banner.setStyleSheet(
+            f"background:{theme.FAULT}; color:white; font-weight:bold; padding:6px;"
+        )
+        self.lbl_stall_banner.hide()
+        self.btn_stall_dismiss = QPushButton("Dismiss")
+        self.btn_stall_dismiss.clicked.connect(self._dismiss_stall_banner)
+        self.btn_stall_dismiss.hide()
+        banner_row.addWidget(self.lbl_stall_banner, stretch=1)
+        banner_row.addWidget(self.btn_stall_dismiss)
+        lay.addLayout(banner_row)
+
         self.lst_edge_queue = QListWidget()
         self.lst_edge_queue.setMaximumHeight(110)
         lay.addWidget(self.lst_edge_queue)
@@ -1038,6 +1055,7 @@ class MotorTab(QWidget):
         self._edge_locked_axes: set[str] = set()
         self._edge_run_last_ok = True
         self._edge_run_last_msg = ""
+        self._edge_stalled = False
         self._edge_queue: list[EdgeReturnQueueRow] = []
         self._edge_queue_running = False
         self._edge_queue_cancelled = False
@@ -1056,6 +1074,19 @@ class MotorTab(QWidget):
         self.lbl_edge_note.setText(text)
         self.lbl_edge_note.setStyleSheet(
             theme.status_label(role, bold=False) + "font-size: 12px;")
+
+    def _show_stall_banner(self, axis: str, msg: str) -> None:
+        self.lbl_stall_banner.setText(
+            f"STALL on axis {axis} [{SC.AXIS_NAMES[axis]}]: {msg} "
+            f"The run and the queue were stopped and {axis} is no longer zeroed. "
+            "Check the jaw before moving it."
+        )
+        self.lbl_stall_banner.show()
+        self.btn_stall_dismiss.show()
+
+    def _dismiss_stall_banner(self) -> None:
+        self.lbl_stall_banner.hide()
+        self.btn_stall_dismiss.hide()
 
     def _any_homing_active(self) -> bool:
         return (self._auto_worker_running()
@@ -1199,6 +1230,7 @@ class MotorTab(QWidget):
         self._edge_creep_mode = creep_mode
         self._edge_run_last_ok = True
         self._edge_run_last_msg = ""
+        self._edge_stalled = False
         self._edge_paired_with = (
             {a: (axes[1] if a == axes[0] else axes[0]) for a in axes}
             if len(axes) == 2
@@ -1316,6 +1348,7 @@ class MotorTab(QWidget):
             return
         self._edge_queue_running = True
         self._edge_queue_cancelled = False
+        self._edge_stalled = False
         self._edge_queue_index = 0
         self._edge_queue_failed = set()
         self._edge_queue_ran = 0
@@ -1353,7 +1386,13 @@ class MotorTab(QWidget):
             return
         self._finish_edge_queue(cancelled=False, last_ok=True, last_msg="")
 
-    def _finish_edge_queue(self, cancelled: bool, last_ok: bool, last_msg: str):
+    def _finish_edge_queue(
+        self,
+        cancelled: bool,
+        last_ok: bool,
+        last_msg: str,
+        stalled: bool = False,
+    ):
         self._edge_queue_running = False
         self._edge_workers.clear()
         for axis in list(self._edge_locked_axes):
@@ -1365,20 +1404,45 @@ class MotorTab(QWidget):
         self.btn_edge_run.setText("Run edge-return test")
         self.btn_auto_home_seq.setEnabled(self.galil.connected)
         self._set_edge_settings_enabled(True)
-        verb = "cancelled" if cancelled else "finished"
-        self._log_line(
-            f"# Queue {verb}: {self._edge_queue_ran} ran, {self._edge_queue_skipped} skipped"
-        )
-        if cancelled:
-            self._set_edge_note(last_msg or "Queue cancelled.", theme.WARN)
-        elif not last_ok:
+        if stalled:
+            not_started = len(self._edge_queue) - self._edge_queue_index
+            self._log_line(
+                f"# Queue stopped by a stall: {self._edge_queue_ran} ran, "
+                f"{not_started} not started"
+            )
             self._set_edge_note(last_msg, theme.FAULT)
         else:
-            self._set_edge_note(self._EDGE_NOTE_STANDING, theme.NEUTRAL)
+            verb = "cancelled" if cancelled else "finished"
+            self._log_line(
+                f"# Queue {verb}: {self._edge_queue_ran} ran, {self._edge_queue_skipped} skipped"
+            )
+            if cancelled:
+                self._set_edge_note(last_msg or "Queue cancelled.", theme.WARN)
+            elif not last_ok:
+                self._set_edge_note(last_msg, theme.FAULT)
+            else:
+                self._set_edge_note(self._EDGE_NOTE_STANDING, theme.NEUTRAL)
 
     def _on_edge_return_done(self, axis: str, ok: bool, msg: str, readings: list):
         readings = list(readings)
-        if ok:
+        stalled = run_stalled(readings)
+        if stalled:
+            self._log_line(f"✗ STALL {msg}")
+            self.beamline.clear_zeroed_axis(axis)
+            for other_axis, worker in list(self._edge_workers.items()):
+                if other_axis == axis:
+                    continue
+                worker.cancel()
+                try:
+                    self.galil.stop(other_axis)
+                except (GalilError, ConnectionError) as e:
+                    self._log_line(f"! {e}")
+                self._log_line(f"# Stopped {other_axis}: its partner {axis} stalled")
+            self._edge_stalled = True
+            self._show_stall_banner(axis, msg)
+            self._edge_run_last_ok = False
+            self._edge_run_last_msg = msg
+        elif ok:
             self._log_line(summary_line(
                 analyse_edge_returns([r.stop_counts for r in readings]),
                 axis,
@@ -1394,7 +1458,8 @@ class MotorTab(QWidget):
         else:
             self._log_line("✗ " + msg)
             self._edge_run_last_ok = False
-            self._edge_run_last_msg = msg
+            if not self._edge_stalled:
+                self._edge_run_last_msg = msg
         if len(readings) >= 2:
             path = write_edge_return_csv(
                 axis,
@@ -1403,7 +1468,7 @@ class MotorTab(QWidget):
                 out_counts=self._edge_out_counts,
                 creep_mode=self._edge_creep_mode,
                 paired_axis=self._edge_paired_with.get(axis, ""),
-                run_end_reason="completed" if ok else msg,
+                run_end_reason="completed" if (ok and not stalled) else msg,
             )
             self._log_line(f"# Edge-return CSV: {path}")
         self._edge_workers.pop(axis, None)
@@ -1411,11 +1476,18 @@ class MotorTab(QWidget):
             self.axes[axis].set_motion_controls_enabled(True)
             self._edge_locked_axes.discard(axis)
         if self._edge_queue_running:
-            if not ok and not self._edge_queue_cancelled:
+            if not ok and not self._edge_queue_cancelled and (stalled or not self._edge_stalled):
                 self._edge_queue_failed.add(axis)
             if self._edge_workers:
                 return
-            if self._edge_queue_cancelled:
+            if self._edge_stalled:
+                self._finish_edge_queue(
+                    cancelled=False,
+                    last_ok=False,
+                    last_msg=self._edge_run_last_msg,
+                    stalled=True,
+                )
+            elif self._edge_queue_cancelled:
                 self._finish_edge_queue(
                     cancelled=True,
                     last_ok=self._edge_run_last_ok,

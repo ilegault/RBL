@@ -617,3 +617,122 @@ def test_cancel_cancels_both_axes_of_a_pair(tab, monkeypatch):
     tab.btn_edge_run.click()
     assert made[0].cancelled is True
     assert made[1].cancelled is True
+
+
+def test_a_stall_stops_the_partner_and_the_queue(tab, monkeypatch):
+    fake, made = _deferred_fake_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    tab.cbo_edge_axis.setCurrentIndex(tab.cbo_edge_axis.findData("AC"))
+    tab.btn_edge_queue_add.click()
+    _choose_axis(tab, "B")
+    tab.btn_edge_queue_add.click()
+
+    tab.btn_edge_queue_run.click()
+    assert [w.axis for w in made] == ["A", "C"]
+    w_a, w_c = made[0], made[1]
+
+    stall_msg = "A: stall on cycle 2/10 — stop at 4000 cts"
+    w_a.finish(False, stall_msg, [
+        EdgeReturnReading(1000, 1020),
+        EdgeReturnReading(4000, 4000, stall=True),
+    ])
+    assert w_c.cancelled is True
+    tab.galil.stop.assert_called_with("C")
+    assert f"✗ STALL {stall_msg}" in _console(tab)
+    assert "# Stopped C: its partner A stalled" in _console(tab)
+
+    w_c.finish(False, "C: cancelled", [EdgeReturnReading(2000, 2020)])
+    assert len(made) == 2
+    assert "# Queue stopped by a stall: 1 ran, 1 not started" in _console(tab)
+    assert tab.btn_edge_queue_run.text() == "Run queue"
+    assert tab.btn_edge_queue_add.isEnabled()
+    assert tab.btn_edge_run.isEnabled()
+
+
+def test_a_stall_unzeroes_only_the_stalled_axis(tab, monkeypatch):
+    fake, made = _deferred_fake_worker()
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    tab.beamline.mark_zeroed("A")
+    tab.beamline.mark_zeroed("C")
+
+    tab.cbo_edge_axis.setCurrentIndex(tab.cbo_edge_axis.findData("AC"))
+    tab.btn_edge_run.click()
+    assert [w.axis for w in made] == ["A", "C"]
+
+    made[0].finish(False, "A: stall on cycle 2/10", [
+        EdgeReturnReading(1000, 1020),
+        EdgeReturnReading(5000, 5000, stall=True),
+    ])
+    assert tab.beamline.is_zeroed("A") is False
+    assert tab.beamline.is_zeroed("C") is True
+
+    made[1].finish(False, "C: cancelled", [EdgeReturnReading(2000, 2020)])
+    assert tab.beamline.is_zeroed("A") is False
+    assert tab.beamline.is_zeroed("C") is True
+
+
+def test_the_stall_banner_stays_until_dismissed(tab, monkeypatch):
+    stall_msg_b = "B: stall on cycle 2/10 — stop at 4000 cts"
+    stall_msg_d = "D: stall on cycle 2/10 — stop at 5000 cts"
+    fake, _ = _fake_worker([
+        (False, stall_msg_b, [
+            EdgeReturnReading(1000, 1020),
+            EdgeReturnReading(4000, 4000, stall=True),
+        ]),
+        (True, "ok", _readings(1000, 1001)),
+        (False, stall_msg_d, [
+            EdgeReturnReading(1000, 1020),
+            EdgeReturnReading(5000, 5000, stall=True),
+        ]),
+    ])
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    assert not tab.lbl_stall_banner.isVisibleTo(tab)
+    assert not tab.btn_stall_dismiss.isVisibleTo(tab)
+
+    _choose_axis(tab, "B")
+    tab.btn_edge_run.click()
+
+    assert tab.lbl_stall_banner.isVisibleTo(tab)
+    assert tab.btn_stall_dismiss.isVisibleTo(tab)
+    assert tab.lbl_stall_banner.text().startswith("STALL on axis B [X-]:")
+    assert tab.btn_edge_run.isEnabled()
+
+    tab.btn_edge_run.click()
+    assert tab.lbl_stall_banner.isVisibleTo(tab)
+    assert tab.btn_stall_dismiss.isVisibleTo(tab)
+
+    _choose_axis(tab, "D")
+    tab.btn_edge_run.click()
+    assert tab.lbl_stall_banner.isVisibleTo(tab)
+    assert tab.lbl_stall_banner.text().startswith("STALL on axis D [Y-]:")
+
+    tab.btn_stall_dismiss.click()
+    assert not tab.lbl_stall_banner.isVisibleTo(tab)
+    assert not tab.btn_stall_dismiss.isVisibleTo(tab)
+
+
+def test_a_stalled_run_writes_its_csv_with_the_stall_reason(tab, monkeypatch, tmp_path):
+    stall_msg = (
+        "B: stall on cycle 2/10 — stop at 4000 cts, "
+        "+3000 cts from the cycle before (over 1000) — run stopped"
+    )
+    fake, _ = _fake_worker([
+        (False, stall_msg, [
+            EdgeReturnReading(1000, 1020),
+            EdgeReturnReading(4000, 4000, stall=True),
+        ]),
+    ])
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
+
+    _choose_axis(tab, "B")
+    tab.btn_edge_run.click()
+
+    csv_files = sorted(tmp_path.glob("edge_return_B_*.csv"))
+    assert len(csv_files) == 1
+    with open(csv_files[0], newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 2
+    assert rows[-1]["run_end_reason"] == stall_msg
