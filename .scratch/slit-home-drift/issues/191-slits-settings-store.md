@@ -1,6 +1,6 @@
 # 191: Slits settings store
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
