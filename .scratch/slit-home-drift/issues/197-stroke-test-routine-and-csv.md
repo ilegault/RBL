@@ -1,6 +1,6 @@
 # 197: Stroke test routine, a realistic forward limit in the simulator, and the stroke CSV
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
