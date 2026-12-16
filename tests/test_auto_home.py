@@ -796,7 +796,7 @@ class TestMotorTabAutoHome:
             axis_finished = Signal(str, bool, str)
             done = Signal(bool, str)
 
-            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset()):
+            def __init__(self, galil, axes, parent=None, zeroed_axes=frozenset(), paired=False):
                 super().__init__(parent)
                 self.running = False
                 created.append(self)
