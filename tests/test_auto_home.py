@@ -1,13 +1,13 @@
 """
 Automatic homing: NEC's HM homing routine, the all-axes sequencer, and the
-single Home button on the Stepper Motors tab (ADR 0010).
+single Home button on the Stepper Motors tab (ADR 0010, ADR 0012).
 
 Each axis homes with a pre-home move off the switch if needed (2000 counts at
-1800 cps), then `SP 900`, `HM`, `BG` twice, defining zero (`DP=0` and `DE=0`) at
-the second stop if the two stops agree within 4 counts. These tests pin down:
+1800 cps), then one `SP 900`, `HM`, `BG` pass, defining zero (`DP=0` and `DE=0`)
+at the stop. These tests pin down:
 
-  - the `HM` routine, pre-home move, accepted stop codes (3 and 10), stop
-    agreement, cancel/timeout handling, and at-rest reads;
+  - the `HM` routine, pre-home move, accepted stop codes (3 and 10),
+    cancel/timeout handling, and at-rest reads;
   - the SEQUENTIAL run never having two axes in motion or two commands in
     flight, and stopping on the first failure with remaining axes untouched;
   - the single Home button per axis cancelling and locking controls safely.
@@ -89,7 +89,10 @@ class TestRoutineEndToEnd:
     def test_the_speeds_go_back_after_a_failure_too(self):
         from tests.sim_slit import SimGalil
 
-        sim = SimGalil(trip_at=-3, release_at=6, slip_on_home={2: 8})
+        sim = SimGalil(
+            trip_at=-50, release_at=-40,
+            reverse_trip_at=-3, reverse_release_at=6,
+        )
         ok, _ = AxisHomeRoutine(sim, "A").run()
         assert not ok
         speed_calls = [c for c in sim.calls if c[0] == "set_speed"]
@@ -386,9 +389,9 @@ class TestMotorTabAutoHome:
 
         assert seen == [(
             "Auto-home all four slits",
-            "Each axis will be moved off its switch if needed, homed with HM at "
-            "900 cps twice, and zeroed at the second stop if the two stops agree "
-            "within 4 counts — A, then B, then C, then D.\n\n"
+            "Each axis will be moved off its switch if needed, homed with "
+            "one HM pass at 900 cps, and zeroed at the stop — A, then B, "
+            "then C, then D.\n\n"
             "Only one axis moves at a time. Make sure the slits are clear to "
             "travel.\n\nStart?",
         )]
@@ -396,13 +399,17 @@ class TestMotorTabAutoHome:
 
     def test_auto_home_note_and_tooltip_describe_hm_homing(self, tab):
         assert tab.lbl_auto_home.text() == (
-            "Homes all four slits, one at a time, with HM at 900 cps: twice per "
-            "axis, zeroed at the second stop if the two agree within 4 counts. "
-            "Stops at the first axis that fails. Start it and work on another tab."
+            "Homes all four slits, one at a time, with one HM pass at 900 cps "
+            "per axis, zeroed at the stop. Stops at the first axis that fails. "
+            "Start it and work on another tab."
         )
         tip = tab.btn_auto_home_seq.toolTip()
-        assert "HM at 900 cps" in tip
-        assert "within 4 counts" in tip
+        assert tip == (
+            "Homes A, then B, then C, then D with one HM pass at 900 cps each, "
+            "zeroing at the stop. Stops at the first axis that fails."
+        )
+        assert "one HM pass at 900 cps" in tip
+        assert "within" not in tip
 
     def test_auto_home_failure_dialog_lists_each_failed_axis(self, tab, monkeypatch):
         from PySide6.QtCore import QObject, Signal
@@ -463,8 +470,8 @@ class TestMotorTabAutoHome:
 
 
 class TestHmHoming:
-    """NEC's HM homing procedure (ADR 0010): pre-home move if on switch, two
-    passes of HM at 900 cps, DP=0 and DE=0 at pass 2 if stops agree within 4."""
+    """NEC's HM homing procedure (ADR 0010, ADR 0012): pre-home move if on
+    switch, one pass of HM at 900 cps, DP=0 and DE=0 at the stop."""
 
     def test_hm_home_from_clear_zeroes_at_the_second_stop(self):
         from tests.sim_slit import SimGalil
@@ -474,12 +481,12 @@ class TestHmHoming:
         ok, msg = AxisHomeRoutine(sim, "C", progress=lines.append).run()
 
         assert ok is True, msg
-        assert msg == "C: homed — stops -12, -12 cts, DP=0 at pass 2"
-        assert "C: pass 1/2 — stopped at -12 cts" in lines
-        assert "C: pass 2/2 — stopped at -12 cts" in lines
+        assert msg == "C: homed — stop at -12 cts (stop code 3), DP=0"
+        assert "C: home pass — stopped at -12 cts" in lines
+        assert not any("pass 1/2" in line or "pass 2/2" in line for line in lines)
 
         homes = [c for c in sim.calls if c[0] == "home"]
-        assert homes == [("home", ("C",)), ("home", ("C",))]
+        assert homes == [("home", ("C",))]
         assert [c for c in sim.calls if c[0] == "jog_start"] == []
         zeros = [c for c in sim.calls if c[0] in ("define_zero", "define_encoder_zero")]
         assert zeros == [("define_zero", ("C",)), ("define_encoder_zero", ("C",))]
@@ -497,8 +504,6 @@ class TestHmHoming:
         assert ok is True, msg
         motion_on = [c for c in sim_on.calls if c[0] in ("move_relative", "home")]
         assert motion_on == [
-            ("move_relative", ("C", 2000)),
-            ("home", ("C",)),
             ("move_relative", ("C", 2000)),
             ("home", ("C",)),
         ]
@@ -519,8 +524,6 @@ class TestHmHoming:
         assert ok2 is True, msg2
         motion_clear = [c for c in sim_clear.calls if c[0] in ("move_relative", "home")]
         assert motion_clear == [
-            ("home", ("C",)),
-            ("move_relative", ("C", 2000)),
             ("home", ("C",)),
         ]
 
@@ -603,16 +606,14 @@ class TestHmHoming:
         g_code1.define_zero.assert_not_called()
         g_code1.define_encoder_zero.assert_not_called()
 
-        # Pass 1 and pass 2 stops disagree (> 4 counts).
+        # Lost steps between homes no longer refuse zero (ADR 0012).
         sim_slip = SimGalil(trip_at=-3, release_at=6, slip_on_home={2: 8})
-        ok, msg = AxisHomeRoutine(sim_slip, "C").run()
-        assert ok is False
-        assert msg == (
-            "C: home stops disagree — pass 1 at -12 cts, pass 2 at -20 cts "
-            "(limit 4) — zero not set"
-        )
-        assert sim_slip.slits["C"].zeroed_at == []
-        assert not any(c[0] in ("define_zero", "define_encoder_zero") for c in sim_slip.calls)
+        ok1, msg1 = AxisHomeRoutine(sim_slip, "C").run()
+        ok2, msg2 = AxisHomeRoutine(sim_slip, "C").run()
+        assert ok1 is True, msg1
+        assert ok2 is True, msg2
+        assert len(sim_slip.slits["C"].zeroed_at) == 2
+        assert sim_slip.slits["C"].zeroed_at == [-12, -8]
 
         # Calling home_move directly while already on the home switch sends nothing.
         g_precond = _galil(home=True, moving=False)

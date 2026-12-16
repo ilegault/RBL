@@ -284,7 +284,7 @@ class TestMotionCommands:
     def test_hm_homing_constants_match_adr_0010(self):
         assert SC.HOMING_SPEED_COUNTS_PER_SEC == 900
         assert SC.PRE_HOME_MOVE_COUNTS == 2000
-        assert SC.HOME_STOP_AGREEMENT_COUNTS == 4
+        assert not hasattr(SC, "HOME_STOP_AGREEMENT_COUNTS")
         assert SC.HOME_ACCEPTED_STOP_CODES == (3, 10)
 
     def test_enable_disable(self):

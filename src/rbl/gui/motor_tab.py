@@ -8,19 +8,17 @@ Features:
     Move, Overview, and Raster Planner) and target position in cps OR mm/s / mm
     (unit toggle).
   - Per-axis Enable (SH) / Disable (MO) buttons; also single-axis and all-axis.
-  - Automated homing with HM at 900 cps (ADR 0010): moves off the switch if
-    needed (2000 counts at 1800 cps), then runs two HM passes at 900 cps and
-    defines zero (DP=0, DE=0) at the second stop if the two stops agree within
-    4 counts.
+  - Automated homing with HM at 900 cps (ADR 0010, ADR 0012): moves off the
+    switch if needed (2000 counts at 1800 cps), then runs one HM pass at
+    900 cps and defines zero (DP=0, DE=0) at the stop.
   - Big red EMERGENCY STOP always visible.
 
-HOMING WITH HM (ADR 0010)
--------------------------
+HOMING WITH HM (ADR 0010, ADR 0012)
+-----------------------------------
 Each axis homes with NEC's `HM` sequence:
 
   - "Home {axis}" on each panel: pre-home move off the switch if needed, then
-    two `HM` passes at 900 cps, defining `DP=0` and `DE=0` on pass 2's stop if
-    the two stops agree within 4 counts.
+    one `HM` pass at 900 cps, defining `DP=0` and `DE=0` at the stop.
   - "Auto-Home All — One at a Time": all four, sequentially, on one thread.
     One axis in motion and one command on the wire at any moment; a failure
     stops the run with the untried axes untouched. (AutoHomeAllWorker.)
@@ -275,9 +273,8 @@ class AxisControls(QGroupBox):
         self.btn_home.setToolTip(
             f"Moves the axis off its switch if it is on one "
             f"({SC.PRE_HOME_MOVE_COUNTS} counts at {SC.DEFAULT_SPEED_COUNTS_PER_SEC} cps), "
-            f"then homes with HM at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps twice "
-            f"and zeroes at the second stop if the two stops agree within "
-            f"{SC.HOME_STOP_AGREEMENT_COUNTS} counts."
+            f"then homes with one HM pass at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps "
+            f"and zeroes at the stop."
         )
         self.btn_home.clicked.connect(lambda: self._start_homing())
         home_row.addWidget(self.btn_home)
@@ -840,11 +837,9 @@ class MotorTab(QWidget):
     # calibration could start. This button does that whole set from one click.
 
     _AUTO_HOME_STANDING = (
-        f"Homes all four slits, one at a time, with HM at "
-        f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps: twice per axis, zeroed at the "
-        f"second stop if the two agree within {SC.HOME_STOP_AGREEMENT_COUNTS} "
-        "counts. Stops at the first axis that fails. Start it and work on "
-        "another tab."
+        "Homes all four slits, one at a time, with one HM pass at "
+        f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps per axis, zeroed at the stop. "
+        "Stops at the first axis that fails. Start it and work on another tab."
     )
 
     def _build_auto_home_box(self) -> QGroupBox:
@@ -864,11 +859,9 @@ class MotorTab(QWidget):
             "QPushButton:disabled { background:#c0c0c0; color:#888; }"
         )
         self.btn_auto_home_seq.setToolTip(
-            f"Homes A, then B, then C, then D with HM at "
-            f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps, twice per axis, zeroing at "
-            f"the second stop if the two agree within "
-            f"{SC.HOME_STOP_AGREEMENT_COUNTS} counts. Stops at the first axis "
-            "that fails."
+            f"Homes A, then B, then C, then D with one HM pass at "
+            f"{SC.HOMING_SPEED_COUNTS_PER_SEC} cps each, zeroing at the stop. "
+            "Stops at the first axis that fails."
         )
         self.btn_auto_home_seq.clicked.connect(self._start_auto_home)
         row.addWidget(self.btn_auto_home_seq, stretch=1)
@@ -1452,10 +1445,8 @@ class MotorTab(QWidget):
         if not self._confirm_auto_home(
                 "Auto-home all four slits",
                 "Each axis will be moved off its switch if needed, homed with "
-                f"HM at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps twice, and zeroed "
-                f"at the second stop if the two stops agree within "
-                f"{SC.HOME_STOP_AGREEMENT_COUNTS} counts — A, then B, then C, "
-                "then D.\n\n"
+                f"one HM pass at {SC.HOMING_SPEED_COUNTS_PER_SEC} cps, and zeroed "
+                "at the stop — A, then B, then C, then D.\n\n"
                 "Only one axis moves at a time. Make sure the slits are clear "
                 "to travel.\n\nStart?"):
             return
