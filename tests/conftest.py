@@ -88,6 +88,19 @@ def _never_touch_the_real_zwo_settings_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_touch_the_real_slit_settings_store(tmp_path, monkeypatch):
+    """Point the Slits tab settings store at a temp file, always.
+
+    Matches the pattern of _never_touch_the_real_zwo_settings_store above,
+    preventing any test that opens MotorTab or touches the store from writing
+    ~/.config/rbl/slit_settings.json.
+    """
+    from rbl.config import slit_settings_store as store
+    monkeypatch.setattr(store, "STORE_PATH", Path(tmp_path) / "slit_settings.json")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _cup_tab_never_opens_a_real_modal(monkeypatch):
     """Replace the Faraday cup tab's two blocking dialogs with non-blocking stand-ins.
 

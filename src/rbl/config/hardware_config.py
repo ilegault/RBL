@@ -137,6 +137,12 @@ PRE_HOME_MOVE_COUNTS = 2000  # ADR 0010: pre-home move off switch (PR 2000)
 HOME_STOP_AGREEMENT_COUNTS = 4  # ADR 0010: max gap between two HM stop positions
 HOME_ACCEPTED_STOP_CODES = (3, 10)  # ADR 0010: reverse limit (3) or HM end (10)
 
+# Slits tab persisted defaults (ADR 0012 decisions 6 and 9): Auto-Home All
+# runs non-opposing pairs (A+C, then B+D) by default, and estimated drift turns
+# amber above 0.1 mm until the operator changes the threshold on screen.
+AUTO_HOME_PAIRED_DEFAULT = True
+REHOME_THRESHOLD_MM_DEFAULT = 0.1
+
 # Switch map measurement (ADR 0009): step slowly in through the home switch and
 # reverse limit one count at a time, then back out, reading all switches at rest.
 SWITCH_MAP_STEP_COUNTS = 1                # single-count step for switch-edge resolution
