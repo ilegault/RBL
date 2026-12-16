@@ -1,6 +1,6 @@
 # 198: Stroke runs on the Stepper Motors tab and in the test queue
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -27,11 +27,11 @@ The operator can run a stroke test solo or paired, and mix stroke and edge-retur
 
 ## Acceptance criteria
 
-- [ ] Test `test_a_stroke_row_has_its_own_label` in `tests/test_edge_return_queue.py`: `row_label(StrokeQueueRow("AC", 10)) == "A+C — X+ with Y+ · stroke test · 1800 cps · 10 cycles"`, and `axes_to_run(StrokeQueueRow("BD", 5), {"B"}) == "D"`.
-- [ ] Test `test_a_paired_stroke_run_starts_both_axes_and_names_each_other` in `tests/test_edge_return_tab.py` (deferred fake `StrokeTestWorker`; `paths.HOMING_DIR` is `tmp_path`): choosing `A+C` with 4 cycles and clicking `btn_stroke_run` builds workers for A and C with `cycles == 4`, both started before either finishes. After both report success, `stroke_test_A_*.csv` has `paired_axis` `"C"` and `stroke_test_C_*.csv` has `"A"`.
-- [ ] Test `test_the_test_queue_runs_edge_and_stroke_rows_in_order` in `tests/test_edge_return_tab.py`: a queue of an edge-return row for A then a stroke row for C runs an edge-return worker for A first and, only after it finishes, a stroke worker for C. The console holds `# Queue finished: 2 ran, 0 skipped`.
-- [ ] Test `test_a_stroke_stall_stops_the_queue` in `tests/test_edge_return_tab.py`: a queue of a stroke row `BD` then an edge-return row `A`. B finishes with readings ending in `StrokeReading(..., stall=True)`. D was cancelled and `tab.galil.stop` was called with `"D"`, no worker starts for A, `is_zeroed("B")` is `False`, and the stall banner is visible.
-- [ ] Test `test_the_queue_is_labelled_test_queue` in `tests/test_edge_return_tab.py`: `tab.lbl_test_queue.text() == "Test queue"`, and no `QLabel`, `QPushButton` or `QGroupBox` text in the tab contains `"Edge-return queue"`.
+- [x] Test `test_a_stroke_row_has_its_own_label` in `tests/test_edge_return_queue.py`: `row_label(StrokeQueueRow("AC", 10)) == "A+C — X+ with Y+ · stroke test · 1800 cps · 10 cycles"`, and `axes_to_run(StrokeQueueRow("BD", 5), {"B"}) == "D"`.
+- [x] Test `test_a_paired_stroke_run_starts_both_axes_and_names_each_other` in `tests/test_edge_return_tab.py` (deferred fake `StrokeTestWorker`; `paths.HOMING_DIR` is `tmp_path`): choosing `A+C` with 4 cycles and clicking `btn_stroke_run` builds workers for A and C with `cycles == 4`, both started before either finishes. After both report success, `stroke_test_A_*.csv` has `paired_axis` `"C"` and `stroke_test_C_*.csv` has `"A"`.
+- [x] Test `test_the_test_queue_runs_edge_and_stroke_rows_in_order` in `tests/test_edge_return_tab.py`: a queue of an edge-return row for A then a stroke row for C runs an edge-return worker for A first and, only after it finishes, a stroke worker for C. The console holds `# Queue finished: 2 ran, 0 skipped`.
+- [x] Test `test_a_stroke_stall_stops_the_queue` in `tests/test_edge_return_tab.py`: a queue of a stroke row `BD` then an edge-return row `A`. B finishes with readings ending in `StrokeReading(..., stall=True)`. D was cancelled and `tab.galil.stop` was called with `"D"`, no worker starts for A, `is_zeroed("B")` is `False`, and the stall banner is visible.
+- [x] Test `test_the_queue_is_labelled_test_queue` in `tests/test_edge_return_tab.py`: `tab.lbl_test_queue.text() == "Test queue"`, and no `QLabel`, `QPushButton` or `QGroupBox` text in the tab contains `"Edge-return queue"`.
 
 **What tests may fake:** `EdgeReturnWorker` and `StrokeTestWorker` (deferred fakes with the real `done` signature), the Galil (MagicMock). `MotorTab`, the queue rules and both CSV writers are real.
 
@@ -49,3 +49,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16 (agent):** Built `StrokeQueueRow` / `TestQueueRow` in `src/rbl/services/edge_return_queue.py` and wired solo/paired `StrokeTestWorker` runs, stroke CSV/summary logging, mixed queue execution, `lbl_test_queue`, and shared `_finish_axis_run` stall/failure/queue handling into `src/rbl/gui/motor_tab.py`. Merged `origin/master` (ticket 201) cleanly. Proving tests: `test_a_stroke_row_has_its_own_label` (`tests/test_edge_return_queue.py`), `test_a_paired_stroke_run_starts_both_axes_and_names_each_other`, `test_the_test_queue_runs_edge_and_stroke_rows_in_order`, `test_a_stroke_stall_stops_the_queue`, and `test_the_queue_is_labelled_test_queue` (`tests/test_edge_return_tab.py`). PR #279 CI (`lint` and `test (3.14)`) passed.
