@@ -1,6 +1,6 @@
 # 201: Estimated drift on each axis, amber above the re-home threshold
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
