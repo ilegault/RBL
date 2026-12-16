@@ -1,6 +1,6 @@
 # 199: Slit calibration config and the estimated-drift accumulator
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
