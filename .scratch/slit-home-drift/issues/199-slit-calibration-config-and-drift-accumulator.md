@@ -1,6 +1,6 @@
 # 199: Slit calibration config and the estimated-drift accumulator
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -37,11 +37,11 @@ This ticket adds pure code only. Tickets 200 (analysis) and 201 (display) build 
 
 ## Acceptance criteria
 
-- [ ] Test `test_estimated_drift_is_unknown_until_the_first_reset` in `tests/test_estimated_drift.py` (new file): a new `EstimatedDrift("A", {})` gives `estimate() is None`. After `reset()` it is `DriftEstimate(0.0, 0.0)`. After `invalidate()` it is `None` again.
-- [ ] Test `test_estimated_drift_sums_signed_counts_times_rate` in `tests/test_estimated_drift.py`: with rates `("A", 1800, "out"): SlipRate(0.001, 0.0002, 20, "2026-12-20", ("s.csv",))` and `("A", 1800, "in"): SlipRate(-0.0005, 0.0001, 20, "2026-12-20", ("s.csv",))`, after `reset()`, `feed(10000, 1800)`, `feed(-4000, 1800)`, the estimate is `counts == approx(12.0)` and `spread_counts == approx(2.4)`.
-- [ ] Test `test_a_move_at_another_speed_or_without_a_rate_makes_it_unknown` in `tests/test_estimated_drift.py`: with the same rates, after `reset()`, `feed(500, 900)` gives `None`, and a later `feed(1000, 1800)` keeps it `None` until `reset()`. For axis `"B"` (no rates), `reset()` then `feed(100, 1800)` gives `None`.
-- [ ] Test `test_travel_is_bucketed_and_formatted` in `tests/test_estimated_drift.py`: after `reset()`, `feed(10000, 1800)`, `feed(-4000, 1800)`, `feed(500, 900)`, `format_travel(d.travel())` is `"1800 out 10000; 1800 in 4000; 900 out 500"`. After `reset()` it is `""`.
-- [ ] Test `test_slit_calibration_tables_start_empty` in `tests/test_estimated_drift.py`: `slit_calibration.TRUE_STROKES == {}` and `slit_calibration.SLIP_RATES == {}`, and `SlipRate` and `TrueStroke` are frozen (assigning a field raises `FrozenInstanceError`).
+- [x] Test `test_estimated_drift_is_unknown_until_the_first_reset` in `tests/test_estimated_drift.py` (new file): a new `EstimatedDrift("A", {})` gives `estimate() is None`. After `reset()` it is `DriftEstimate(0.0, 0.0)`. After `invalidate()` it is `None` again.
+- [x] Test `test_estimated_drift_sums_signed_counts_times_rate` in `tests/test_estimated_drift.py`: with rates `("A", 1800, "out"): SlipRate(0.001, 0.0002, 20, "2026-12-20", ("s.csv",))` and `("A", 1800, "in"): SlipRate(-0.0005, 0.0001, 20, "2026-12-20", ("s.csv",))`, after `reset()`, `feed(10000, 1800)`, `feed(-4000, 1800)`, the estimate is `counts == approx(12.0)` and `spread_counts == approx(2.4)`.
+- [x] Test `test_a_move_at_another_speed_or_without_a_rate_makes_it_unknown` in `tests/test_estimated_drift.py`: with the same rates, after `reset()`, `feed(500, 900)` gives `None`, and a later `feed(1000, 1800)` keeps it `None` until `reset()`. For axis `"B"` (no rates), `reset()` then `feed(100, 1800)` gives `None`.
+- [x] Test `test_travel_is_bucketed_and_formatted` in `tests/test_estimated_drift.py`: after `reset()`, `feed(10000, 1800)`, `feed(-4000, 1800)`, `feed(500, 900)`, `format_travel(d.travel())` is `"1800 out 10000; 1800 in 4000; 900 out 500"`. After `reset()` it is `""`.
+- [x] Test `test_slit_calibration_tables_start_empty` in `tests/test_estimated_drift.py`: `slit_calibration.TRUE_STROKES == {}` and `slit_calibration.SLIP_RATES == {}`, and `SlipRate` and `TrueStroke` are frozen (assigning a field raises `FrozenInstanceError`).
 
 **What tests may fake:** nothing. Pure code only.
 
@@ -59,3 +59,11 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-16 (done):** Built `src/rbl/config/slit_calibration.py` (`TrueStroke`, `SlipRate`, empty `TRUE_STROKES` and `SLIP_RATES`) and `src/rbl/hardware/estimated_drift.py` (`DriftEstimate`, `EstimatedDrift`, `format_travel`), with pure tests in `tests/test_estimated_drift.py` (PR #270).
+  - Criterion 1 proved by `test_estimated_drift_is_unknown_until_the_first_reset`
+  - Criterion 2 proved by `test_estimated_drift_sums_signed_counts_times_rate`
+  - Criterion 3 proved by `test_a_move_at_another_speed_or_without_a_rate_makes_it_unknown`
+  - Criterion 4 proved by `test_travel_is_bucketed_and_formatted`
+  - Criterion 5 proved by `test_slit_calibration_tables_start_empty`
+  - Additional edge cases covered by `test_zero_count_feed_does_nothing_and_invalidate_keeps_travel` and `test_format_travel_sorts_by_speed_desc_then_out_before_in`.
