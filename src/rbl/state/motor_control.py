@@ -31,7 +31,8 @@ WHO OWNS ZEROED
 Beamline (`_zeroed_axes`) is the single owner of zeroed, per axis. An axis
 becomes zeroed when homing finishes, when the operator clicks Zero (`DP`), or
 when a `DP` command succeeds in the Command Console. Reconnecting the Galil and
-emergency stop clear zeroed for every axis. Limit trips and Motor Off (`MO`) do
+emergency stop clear zeroed for every axis; a stall clears zeroed for that axis.
+Limit trips and Motor Off (`MO`) do
 not clear it: the controller decelerates and keeps counting on a limit, and a
 de-energised stepper re-energises to the same position.
 
@@ -72,7 +73,8 @@ class MotorControlMixin:
         # Shared release-edge homing approach speed (counts/s), not saved
         # between runs.
         self._home_approach_speed_cps: int = SC.HOME_APPROACH_SPEED_COUNTS_PER_SEC
-        # Axes whose zero has been defined since the last connect / E-stop.
+        # Axes whose zero has been defined since the last connect / E-stop
+        # and not subsequently cleared by a stall.
         self._zeroed_axes: set[str] = set()
 
     def mark_zeroed(self, axis_letter: str) -> None:
@@ -80,6 +82,10 @@ class MotorControlMixin:
 
     def clear_zeroed(self) -> None:
         self._zeroed_axes.clear()
+
+    def clear_zeroed_axis(self, axis_letter: str) -> None:
+        """Clear zeroed for one axis (e.g. after a stall)."""
+        self._zeroed_axes.discard(axis_letter)
 
     def is_zeroed(self, axis_letter: str) -> bool:
         return axis_letter in self._zeroed_axes

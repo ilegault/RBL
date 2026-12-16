@@ -1,8 +1,10 @@
 """Pure tests for the edge-return queue model and rules."""
+from rbl.hardware.edge_return import EdgeReturnReading
 from rbl.services.edge_return_queue import (
     EdgeReturnQueueRow,
     axes_to_run,
     row_label,
+    run_stalled,
 )
 
 
@@ -41,3 +43,20 @@ def test_axes_to_run_leaves_out_failed_axes():
         out_counts=2000,
     )
     assert "out at approach" in row_label(row_approach)
+
+
+def test_run_stalled_reads_the_last_reading():
+    assert run_stalled([]) is False
+    assert run_stalled([
+        EdgeReturnReading(1000, 1020),
+        EdgeReturnReading(3000, 3000, stall=True),
+    ]) is True
+    assert run_stalled([
+        EdgeReturnReading(3000, 3000, stall=True),
+        EdgeReturnReading(1000, 1020, stall=False),
+    ]) is False
+
+    class Plain:
+        pass
+
+    assert run_stalled([Plain(), Plain()]) is False

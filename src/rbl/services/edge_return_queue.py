@@ -5,10 +5,12 @@ Pure data model and scheduling rules for the edge-return test queue.
 WHY THIS EXISTS
 ---------------
 An operator builds an edge-return queue of axis/speed/creep configurations and
-runs them in sequence.  Keeping the row dataclass, display formatting, and
-failed-axis skip rule here — with no Qt or Galil imports — lets the queue's
-rules be tested directly without spinning up a widget or mocking hardware.
+runs them in sequence.  Keeping the row dataclass, display formatting, stall
+detection on a run's readings, and failed-axis skip rule here — with no Qt or
+Galil imports — lets the queue's rules be tested directly without spinning up a
+widget or mocking hardware.
 """
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rbl.config import hardware_config as SC
@@ -44,3 +46,8 @@ def row_label(row: EdgeReturnQueueRow) -> str:
 def axes_to_run(row: EdgeReturnQueueRow, failed_axes: set[str]) -> str:
     """Return ``row.axes`` with any axis in ``failed_axes`` removed, preserving order."""
     return "".join(axis for axis in row.axes if axis not in failed_axes)
+
+
+def run_stalled(readings: Sequence[object]) -> bool:
+    """Return True when ``readings`` is non-empty and its last item has a truthy ``stall``."""
+    return bool(readings) and bool(getattr(readings[-1], "stall", False))
