@@ -51,6 +51,8 @@ LOAD_CAL_STORE:   Path = CONFIG_DIR / "load_calibration.json"
 CUP_SETTINGS_STORE: Path = CONFIG_DIR / "cup_settings.json"
 # Last applied ZWO camera settings and the selected camera kind.
 ZWO_SETTINGS_STORE: Path = CONFIG_DIR / "zwo_camera.json"
+# Slit Auto-Home pairing and estimated-drift re-home threshold (ADR 0012).
+SLIT_SETTINGS_STORE: Path = CONFIG_DIR / "slit_settings.json"
 
 # Amplifier assignment history (JSONL): which physical amplifier drove which
 # plate, and when. Read through this module at call time (paths.X), never
