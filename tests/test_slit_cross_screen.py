@@ -44,6 +44,9 @@ class _FakeGalil:
         self.speeds = []
         self.jogs = []
 
+    def get_position(self, axis):
+        return 0
+
     def move_absolute(self, axis, counts):
         self.moves.append((axis, counts))
 
