@@ -118,8 +118,8 @@ class GalilController:
         """Full initialization sequence per the 2HA075520 spec email.
 
         Sends: CN, MT (step motor), YA (1/2 step), KS (stepper smoothing),
-        LC (low-current hold), AC/DC, SP, ST, MO, AG, then SH to enable the
-        specified axes.
+        LC (low-current hold), AC/DC, SD (limit-switch deceleration, ADR 0013),
+        SP, ST, MO, AG, then SH to enable the specified axes.
         Call once after connect().
         """
         from rbl.config import hardware_config as SC
@@ -135,6 +135,7 @@ class GalilController:
         self.cmd(f"LC {rep(SC.LOW_CURRENT_ON)}")
         self.cmd(f"AC {rep(accel)}")
         self.cmd(f"DC {rep(accel)}")
+        self.cmd(f"SD {rep(SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2)}")
         self.cmd(f"SP {rep(speed)}")
         self.cmd("ST")
         self.cmd("MO")
@@ -163,6 +164,13 @@ class GalilController:
         HV is read, never written (ADR 0012 decision 10).
         """
         return int(round(float(self.cmd(f"MG _HV{axis}"))))
+
+    def get_limit_decel(self, axis: str) -> int:
+        """Limit-switch deceleration in counts/s^2 (MG _SDx).
+
+        Sent by startup_sequence (ADR 0013).
+        """
+        return int(round(float(self.cmd(f"MG _SD{axis}"))))
 
     def is_moving(self, axis: str) -> bool:
         return float(self.cmd(f"MG _BG{axis}")) > 0.5

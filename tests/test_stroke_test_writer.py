@@ -21,6 +21,8 @@ def test_stroke_csv_columns_and_cells(tmp_path):
         "paired_axis",
         "cycle_end_time",
         "run_end_reason",
+        "rest_pause_s",
+        "limit_decel_counts_per_sec2",
     ]
     readings = [
         StrokeReading(
@@ -59,6 +61,8 @@ def test_stroke_csv_columns_and_cells(tmp_path):
         "paired_axis": "A",
         "cycle_end_time": "2026-12-16T11:00:05",
         "run_end_reason": "x",
+        "rest_pause_s": "2.0",
+        "limit_decel_counts_per_sec2": "256000",
     }
     assert rows[1] == {
         "axis": "C",
@@ -73,6 +77,8 @@ def test_stroke_csv_columns_and_cells(tmp_path):
         "paired_axis": "A",
         "cycle_end_time": "2026-12-16T11:00:20",
         "run_end_reason": "x",
+        "rest_pause_s": "2.0",
+        "limit_decel_counts_per_sec2": "256000",
     }
 
 
@@ -85,3 +91,18 @@ def test_stroke_csv_uses_paths_homing_dir_at_call_time(tmp_path, monkeypatch):
     )
     assert path.parent == tmp_path
     assert path.name == "stroke_test_A_20261216_120000.csv"
+
+
+def test_stroke_csv_records_the_rest_pause_and_sd(tmp_path):
+    path = write_stroke_test_csv(
+        "D",
+        [StrokeReading(16638, 2, -70, 3), StrokeReading(16640, 2, -71, 3)],
+        directory=tmp_path,
+        now=datetime(2026, 12, 18, 16, 0, 0),
+    )
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    assert rows[0][-2:] == ["rest_pause_s", "limit_decel_counts_per_sec2"]
+    assert len(rows) == 3
+    for row in rows[1:]:
+        assert row[-2:] == ["2.0", "256000"]

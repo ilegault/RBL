@@ -472,3 +472,52 @@ def test_a_slip_under_the_threshold_is_not_a_stall():
     assert ok is True, msg
     assert len(readings) == 5
     assert all(r.stall is False for r in readings)
+
+
+# ─── ADR 0013: rest pause and HM leg budget ──────────────────────────────────
+
+
+def test_every_edge_return_motion_starts_after_a_rest_pause(monkeypatch):
+    from tests.sim_slit import rest_before_each_motion
+
+    sim = SimGalil(
+        trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=3
+    )
+    monkeypatch.setattr(
+        galil_workers.time, "sleep", lambda s: sim.calls.append(("sleep", (s,)))
+    )
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 900, cycles=2, out_counts=2000, creep_mode="sweep"
+    ).run()
+
+    assert ok is True, msg
+    assert len(readings) == 2
+    motions = [c for c in sim.calls if c[0] in ("move_relative", "home")]
+    rests = rest_before_each_motion(sim.calls)
+    # per cycle: out move, HM, release sweep
+    assert len(motions) == 6
+    assert len(rests) == len(motions)
+    assert all(r >= SC.REST_PAUSE_S - 1e-9 for r in rests), rests
+
+
+def test_a_grinding_hm_is_stopped_at_its_budget_and_ends_the_run():
+    from rbl.services.edge_return_queue import run_stalled
+
+    sim = SimGalil(trip_at=-3, release_at=6, start_at=2000, grind_on_home={2: 30000})
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 900, cycles=3, out_counts=2000
+    ).run()
+
+    assert ok is False
+    assert len(readings) == 2
+    assert readings[-1].stall is True
+    assert run_stalled(readings)
+    assert ("stop", ("A",)) in sim.calls
+    assert "stall in the home move" in msg
+    # Before HM the jaw was out_counts past cycle 1's release edge; the stall
+    # reading is where _RP ended. The difference is the steps the HM sent.
+    before_hm = readings[0].edge_counts + 2000
+    sent = before_hm - readings[-1].stop_counts
+    assert 3000 <= sent <= 3400

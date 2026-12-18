@@ -166,9 +166,95 @@ def test_stroke_test_fails_on_in_leg_without_reverse_limit():
 
     ok, msg, readings = StrokeTestRoutine(sim, "C", 2).run()
 
+    # ADR 0013 decision 4: an in leg that ends at its commanded end (stop code 1)
+    # without the reverse limit has run out its leg budget — a stall, recorded
+    # as a stall reading, not a bare "came to rest" failure.
     assert ok is False
-    assert readings == []
+    assert len(readings) == 1
+    assert readings[0].stall is True
+    assert (readings[0].reverse_stop_counts, readings[0].reverse_stop_code) == (-2937, 1)
     assert msg == (
-        "C: in leg of cycle 1 came to rest at -84937 cts without the reverse limit "
-        "(stop code 1)"
+        "C: stall on cycle 1/2 — in leg sent 18000 cts without reaching the reverse "
+        "limit — run stopped"
     )
+
+
+# ─── ADR 0013: rest pause and leg budget ─────────────────────────────────────
+
+
+def _record_sleeps(monkeypatch, sim: SimGalil) -> None:
+    monkeypatch.setattr(
+        galil_workers.time, "sleep", lambda s: sim.calls.append(("sleep", (s,)))
+    )
+
+
+def test_every_stroke_leg_starts_after_a_rest_pause(monkeypatch):
+    from tests.sim_slit import rest_before_each_motion
+
+    sim = _realistic_sim()
+    _record_sleeps(monkeypatch, sim)
+
+    ok, msg, readings = StrokeTestRoutine(sim, "C", 2).run()
+
+    assert ok is True, msg
+    rests = rest_before_each_motion(sim.calls)
+    moves = [c for c in sim.calls if c[0] == "move_relative"]
+    assert len(moves) == 4
+    assert len(rests) == len(moves)
+    assert all(r >= SC.REST_PAUSE_S - 1e-9 for r in rests), rests
+
+
+def test_stroke_legs_move_the_leg_budget():
+    sim = _realistic_sim()
+
+    ok, msg, _ = StrokeTestRoutine(sim, "C", 2).run()
+
+    assert ok is True, msg
+    magnitudes = [abs(args[1]) for name, args in sim.calls if name == "move_relative"]
+    assert magnitudes
+    assert all(m == SC.FULL_STROKE_LEG_BUDGET_COUNTS for m in magnitudes)
+
+
+def test_an_out_leg_that_runs_out_its_budget_is_a_stall():
+    sim = _realistic_sim(stall_on_move={3: 20000})
+
+    ok, msg, readings = StrokeTestRoutine(sim, "C", 3).run()
+
+    assert ok is False
+    assert len(readings) == 2
+    assert readings[0].stall is False
+    assert readings[1].stall is True
+    assert readings[1].reverse_stop_counts is None
+    assert readings[1].reverse_stop_code is None
+    assert readings[1].forward_stop_code == 1
+    assert "out leg sent 18000 cts" in msg
+    assert "stall on cycle 2/3" in msg
+    assert sum(1 for c in sim.calls if c[0] == "move_relative") == 3
+
+
+def test_an_in_leg_that_runs_out_its_budget_is_a_stall():
+    sim = _realistic_sim(stall_on_move={2: 20000})
+
+    ok, msg, readings = StrokeTestRoutine(sim, "C", 3).run()
+
+    assert ok is False
+    assert len(readings) == 1
+    assert readings[0].stall is True
+    assert readings[0].reverse_stop_code == 1
+    assert "in leg sent 18000 cts" in msg
+    assert sum(1 for c in sim.calls if c[0] == "move_relative") == 2
+
+
+def test_a_cancel_during_the_rest_pause_sends_no_move(monkeypatch):
+    sim = _realistic_sim()
+    _record_sleeps(monkeypatch, sim)
+
+    def cancelled() -> bool:
+        return any(c[0] == "sleep" for c in sim.calls)
+
+    ok, msg, readings = StrokeTestRoutine(sim, "C", 2, cancelled=cancelled).run()
+
+    assert ok is False
+    assert msg == "C: stroke test cancelled after 0 cycles"
+    assert readings == []
+    assert not any(c[0] == "move_relative" for c in sim.calls)

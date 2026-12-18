@@ -136,13 +136,24 @@ HOME_CREEP_MAX_COUNTS              = 400  # ADR 0009: fail with "check the senso
 HOMING_SPEED_COUNTS_PER_SEC = 900  # ADR 0010: fixed NEC homing speed (SP 900)
 PRE_HOME_MOVE_COUNTS = 2000  # ADR 0010: pre-home move off switch (PR 2000)
 HOME_ACCEPTED_STOP_CODES = (3, 10)  # ADR 0010: reverse limit (3) or HM end (10)
+# ADR 0013: at rest this long before any automated motion command
+REST_PAUSE_S = 2.0
+# ADR 0013: SD (Galil factory value), sent on purpose
+LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2 = 256000
+# ADR 0013: counts allowed past the expected distance
+LEG_BUDGET_MARGIN_COUNTS = 1000
+# ADR 0013: longest stroke on 2026-12-18 was ~16,650
+FULL_STROKE_LEG_BUDGET_COUNTS = 18_000
+# _SC 1: stopped at the commanded end of an independent move
+STOP_CODE_COMMANDED_END = 1
 # ADR 0012: a stop position that moves more than this from the same stop before is a stall
 STALL_THRESHOLD_COUNTS = 1000
 
 # Stroke test (ADR 0012 decision 7): limit-to-limit legs at 1800 cps without homing
-# or zeroing; move distance is longer than any slit's travel so a limit ends each leg.
+# or zeroing. Each leg moves the leg budget (ADR 0013): longer than any slit's stroke,
+# so a limit ends each leg, and a leg that ends at its commanded end instead is a stall.
 STROKE_TEST_SPEED_COUNTS_PER_SEC = 1800
-STROKE_TEST_MOVE_COUNTS = 100_000
+STROKE_TEST_MOVE_COUNTS = FULL_STROKE_LEG_BUDGET_COUNTS  # ADR 0013 leg budget
 STROKE_TEST_LEG_TIMEOUT_S = 90.0
 STROKE_TEST_DEFAULT_CYCLES = 10
 

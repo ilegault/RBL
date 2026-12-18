@@ -1,6 +1,6 @@
 # ADR 0011 - Edge-return test: out speed, sweep creep, queue and paired runs
 
-- **Status:** Accepted; amended by ADR 0012 (test queue, stall stop)
+- **Status:** Accepted; amended by ADR 0012 (test queue, stall stop); decision 2 amended by ADR 0013 (Step creep retired, sweep only)
 - **Date:** 2026-12-03
 - **Amends:** ADR 0010 decision 6 (how the edge-return test moves out and finds the release edge)
 

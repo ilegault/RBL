@@ -1,6 +1,6 @@
 # ADR 0012 - Slits are homed once; lost steps are measured, not gated
 
-- **Status:** Accepted
+- **Status:** Accepted; decisions 7 and 8 amended by ADR 0013 (rest pause, leg budget)
 - **Date:** 2026-12-16
 - **Supersedes:** ADR 0010 decision 2 (two passes that must agree) and decision 5 (Auto-Home
   All one axis at a time)
