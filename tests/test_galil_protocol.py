@@ -156,6 +156,11 @@ class TestReads:
         assert g.get_home_velocity("B") == 256
         assert g.sock.sent == ["MG _HVB"]
 
+    def test_get_limit_decel_queries_sd(self):
+        g = make_galil({"MG _SDB": "256000.0000"})
+        assert g.get_limit_decel("B") == 256000
+        assert g.sock.sent == ["MG _SDB"]
+
     def test_get_step_count_reads_mg_td(self):
         g = make_galil({"MG _TDC": "-125.0000"})
         assert g.get_step_count("C") == -125
@@ -341,6 +346,7 @@ class TestStartupSequence:
             "LC 1,1,1,1",
             "AC 25600,25600,25600,25600",
             "DC 25600,25600,25600,25600",
+            "SD 256000,256000,256000,256000",
             "SP 1000,1000,1000,1000",
             "ST",
             "MO",

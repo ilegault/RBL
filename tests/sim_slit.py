@@ -7,6 +7,20 @@ The behaviour under test in slit homing (ADR 0009 and ADR 0010) is "where does
 zero land given where the switch is, including hysteresis, overshoot, and lost
 steps?". Scripted MagicMock return values cannot answer that; only a simulated
 axis with a real position and switch hysteresis can.
+
+ADR 0013 adds two stall models, both off by default so no older test changes:
+
+  * `stall_on_move={n: lost}` — on the n-th move, `lost` counts of the move are
+    commanded and sent (`_RP` and `_TD` advance) but the jaw does not move. A
+    move lost entirely ends at its commanded end with stop code 1, which is how
+    a stroke leg that runs out its leg budget looks to the routine.
+  * `grind_on_home={n: counts}` — the n-th `HM` starts but the jaw never moves:
+    `is_moving` stays true and each `get_step_count` read sends another 400
+    counts until `stop` (stop code 4) or the grind runs out. This is the
+    grinding `HM` the leg budget exists to stop.
+
+`rest_before_each_motion(calls)` reads the rest pause a test recorded (by
+patching `galil_workers.time.sleep` to append `("sleep", (s,))` to `calls`).
 """
 from rbl.hardware.galil_driver import GalilError
 
@@ -31,6 +45,8 @@ class SimSlit:
         decel_counts_per_sec2: int | None = None,
         forward_soft_limit: int | None = None,
         slip_on_move: dict[int, int] | None = None,
+        stall_on_move: dict[int, int] | None = None,
+        grind_on_home: dict[int, int] | None = None,
     ):
         self.phys = start_at
         self.offset = 0
@@ -50,6 +66,9 @@ class SimSlit:
         self.slip_on_jog = dict(slip_on_jog) if slip_on_jog is not None else {}
         self.slip_on_home = dict(slip_on_home) if slip_on_home is not None else {}
         self.slip_on_move = dict(slip_on_move) if slip_on_move is not None else {}
+        self.stall_on_move = dict(stall_on_move) if stall_on_move is not None else {}
+        self.grind_on_home = dict(grind_on_home) if grind_on_home is not None else {}
+        self.grind_remaining = 0
         self.pulse_lag_calls = pulse_lag_calls
         self.sweep_counts_per_sample = sweep_counts_per_sample
         self.pending_delta = 0
@@ -204,11 +223,16 @@ class SimGalil:
     def get_step_count(self, axis: str) -> int:
         self._record("get_step_count", axis)
         s = self.slits[axis]
+        if s.grind_remaining > 0:
+            # Steps sent while the jaw stays put: _TD (and _RP) advance, phys does not.
+            step = min(400, s.grind_remaining)
+            s.offset -= step
+            s.grind_remaining -= step
         return s.phys + s.offset
 
     def is_moving(self, axis: str) -> bool:
         self._record("is_moving", axis)
-        return False
+        return self.slits[axis].grind_remaining > 0
 
     def get_stop_code(self, axis: str) -> int:
         self._record("get_stop_code", axis)
@@ -220,7 +244,11 @@ class SimGalil:
 
     def stop(self, axis: str) -> None:
         self._record("stop", axis)
-        self.slits[axis]._sweep_remaining = 0
+        s = self.slits[axis]
+        s._sweep_remaining = 0
+        if s.grind_remaining > 0:
+            s.grind_remaining = 0
+            s.stop_code = 4
 
     def define_zero(self, axis: str) -> None:
         self._record("define_zero", axis)
@@ -237,6 +265,9 @@ class SimGalil:
         if s.reverse_tripped:
             raise GalilError("BG", "22 Begin not possible due to limit switch", 22)
         s._home_count += 1
+        if s._home_count in s.grind_on_home:
+            s.grind_remaining = s.grind_on_home[s._home_count]
+            return
         while not (s.home_tripped or s.reverse_tripped):
             s._step_by(-1)
         if s.reverse_tripped:
@@ -262,6 +293,15 @@ class SimGalil:
             s.stop_code = 1
             return
         s._move_count += 1
+        if s._move_count in s.stall_on_move:
+            # Commanded position advances, the jaw does not: a stall.
+            lost = min(s.stall_on_move[s._move_count], abs(delta_counts))
+            sign = 1 if delta_counts > 0 else -1
+            s.offset += sign * lost
+            delta_counts -= sign * lost
+            if delta_counts == 0:
+                s.stop_code = 1
+                return
         if delta_counts > 0 and s.sweep_counts_per_sample > 0:
             s._sweep_remaining = delta_counts
             return
@@ -290,3 +330,23 @@ class SimGalil:
         s.stop_code = 3 if s.reverse_tripped else 4
         if s._jog_count in s.slip_on_jog:
             s.offset -= s.slip_on_jog[s._jog_count]
+
+
+def rest_before_each_motion(calls) -> list[float]:
+    """For each move_relative/home in `calls`, the summed ("sleep", (s,)) entries
+    immediately before it, skipping only set_speed and get_step_count entries."""
+    rests: list[float] = []
+    for i, (name, _args) in enumerate(calls):
+        if name not in ("move_relative", "home"):
+            continue
+        total = 0.0
+        j = i - 1
+        while j >= 0:
+            prev_name, prev_args = calls[j]
+            if prev_name == "sleep":
+                total += prev_args[0]
+            elif prev_name not in ("set_speed", "get_step_count"):
+                break
+            j -= 1
+        rests.append(total)
+    return rests

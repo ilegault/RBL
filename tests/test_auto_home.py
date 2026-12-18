@@ -1266,13 +1266,17 @@ class TestHmHoming:
         g_lag = _galil(moving=False)
         g_lag.get_switch_states.side_effect = [_switches(), _switches(home=True)]
         g_lag.get_position.return_value = -12
-        g_lag.get_step_count.side_effect = [-10, -11, -12]
+        # The first read is the _TD baseline for the leg budget (ADR 0013),
+        # taken before HM; the other three are the at-rest wait after it.
+        g_lag.get_step_count.side_effect = [-12, -10, -11, -12]
         g_lag.get_stop_code.return_value = 3
         ok, msg, stop_pos = AxisHomeRoutine(g_lag, "C").home_move(900)
         assert ok is True, msg
         assert stop_pos == -12
 
         home_idx = g_lag.mock_calls.index(call.home("C"))
+        before_home = g_lag.mock_calls[:home_idx]
+        assert before_home.count(call.get_step_count("C")) == 1
         after_home = g_lag.mock_calls[home_idx + 1:]
         step_indices = [
             i for i, c in enumerate(after_home) if c == call.get_step_count("C")
@@ -1862,3 +1866,151 @@ class TestHomeButton:
         assert rows[0]["estimated_drift_counts"] == ""
         assert rows[0]["estimated_drift_spread_counts"] == ""
         assert rows[0]["travel_since_zero"] == ""
+
+
+# ─── ADR 0013: rest pause, HM leg budget, SD read-back ───────────────────────
+
+
+def _record_sleeps(monkeypatch, sim) -> None:
+    monkeypatch.setattr(
+        galil_workers.time, "sleep", lambda s: sim.calls.append(("sleep", (s,)))
+    )
+
+
+def test_every_home_motion_starts_after_a_rest_pause(monkeypatch):
+    from tests.sim_slit import SimGalil, rest_before_each_motion
+
+    sim = SimGalil(axes="C", start_at=-5)
+    _record_sleeps(monkeypatch, sim)
+
+    routine = AxisHomeRoutine(sim, "C")
+    ok, msg = routine.run()
+
+    assert ok is True, msg
+    assert routine.last_pre_home_moved is True
+    names = [c[0] for c in sim.calls if c[0] in ("move_relative", "home")]
+    assert names == ["move_relative", "home"]
+    rests = rest_before_each_motion(sim.calls)
+    assert len(rests) == 2
+    assert all(r >= SC.REST_PAUSE_S - 1e-9 for r in rests), rests
+
+
+def _counts_sent_by_grinding_home(start_at: int):
+    from tests.sim_slit import SimGalil
+
+    sim = SimGalil(axes="C", start_at=start_at, grind_on_home={1: 30000})
+    rp_before_home: list[int] = []
+    real_home = sim.home
+
+    def home(axis):
+        rp_before_home.append(sim.slits[axis].rp)
+        real_home(axis)
+
+    sim.home = home
+    routine = AxisHomeRoutine(sim, "C", zeroed=True)
+    ok, msg = routine.run()
+    sent = rp_before_home[0] - sim.slits["C"].rp
+    return sim, routine, ok, msg, sent
+
+
+def test_a_grinding_home_after_a_pre_home_move_stops_within_3000_counts():
+    sim, routine, ok, msg, sent = _counts_sent_by_grinding_home(start_at=-5)
+
+    assert ok is False
+    assert routine.result is not None
+    assert routine.result.stalled is True
+    assert "stall in the home move" in msg
+    assert sim.slits["C"].zeroed_at == []
+    assert not any(c[0] in ("define_zero", "define_encoder_zero") for c in sim.calls)
+    assert ("stop", ("C",)) in sim.calls
+    assert 3000 <= sent <= 3400
+
+
+def test_a_grinding_home_from_an_unknown_start_stops_within_18000_counts():
+    sim, routine, ok, msg, sent = _counts_sent_by_grinding_home(start_at=2000)
+
+    assert ok is False
+    assert routine.result is not None
+    assert routine.result.stalled is True
+    assert routine.last_pre_home_moved is False
+    assert sim.slits["C"].zeroed_at == []
+    assert 18000 <= sent <= 18400
+
+
+def test_a_home_that_does_not_stall_is_not_marked_stalled():
+    from tests.sim_slit import SimGalil
+
+    sim = SimGalil(axes="C", start_at=-5)
+    routine = AxisHomeRoutine(sim, "C")
+    ok, msg = routine.run()
+    assert ok is True, msg
+    assert routine.result is not None
+    assert routine.result.stalled is False
+
+
+def test_auto_home_unzeroes_an_axis_whose_home_stalled(tab):
+    from rbl.hardware.galil_workers import HomeResult
+
+    def result(axis, stalled):
+        return HomeResult(
+            axis=axis, success=False, message=f"{axis}: x", stop_counts=None,
+            stop_code=None, home_drift_counts=None, warnings=(), stalled=stalled,
+        )
+
+    tab.beamline.mark_zeroed("B")
+    tab._auto_results["B"] = result("B", stalled=True)
+    tab._on_auto_axis_finished("B", False, "B: stall")
+    assert not tab.beamline.is_zeroed("B")
+
+    tab.beamline.mark_zeroed("D")
+    tab._auto_results["D"] = result("D", stalled=False)
+    tab._on_auto_axis_finished("D", False, "D: timeout")
+    assert tab.beamline.is_zeroed("D")
+
+
+def test_connect_logs_sd_for_every_axis(tab, monkeypatch):
+    from rbl.gui import motor_tab as mt
+    from rbl.hardware.galil_driver import GalilError
+
+    class FakePollWorker:
+        def __init__(self, galil, period_s=0.2):
+            self.state = MagicMock()
+            self.warning = MagicMock()
+            self.error = MagicMock()
+            self.started = False
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(mt, "GalilPollWorker", FakePollWorker)
+    tab.btn_connect.click()  # disconnect via public UI so buttons start disabled
+    tab.galil.connected = False
+    tab.galil.model_info.return_value = "DMC4103"
+    tab.galil.get_soft_limits.return_value = {
+        "forward_counts": 500000,
+        "back_counts": -500000,
+    }
+    tab.galil.get_home_velocity.return_value = 256
+
+    def fake_sd(axis: str) -> int:
+        if axis == "C":
+            raise GalilError("MG _SDC", "16 Command error")
+        if axis == "D":
+            return 25600
+        return 256000
+
+    tab.galil.get_limit_decel.side_effect = fake_sd
+
+    tab.btn_connect.click()  # triggers _do_connect()
+
+    lines = [
+        ln.split("] ", 1)[1] if ln.startswith("[") and "] " in ln else ln
+        for ln in tab.console.toPlainText().splitlines()
+    ]
+    for axis in ("A", "B"):
+        assert f"# {axis} _SD = 256000 cts/s^2 (limit-switch deceleration)" in lines
+        assert not any(line.startswith(f"! {axis} _SD is") for line in lines)
+    assert any(line.startswith("! _SD for C:") for line in lines)
+    assert "# D _SD = 25600 cts/s^2 (limit-switch deceleration)" in lines
+    assert "! D _SD is 25600, expected 256000" in lines
+    assert tab.btn_auto_home_seq.isEnabled()

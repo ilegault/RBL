@@ -48,6 +48,8 @@ def test_homing_log_appends_rows_across_calls(tmp_path):
         "estimated_drift_spread_counts",
         "travel_since_zero",
         "warning",
+        "rest_pause_s",
+        "limit_decel_counts_per_sec2",
     ]
     assert rows[1][1] == "A"
     assert rows[1][3] == "-5"
@@ -71,4 +73,50 @@ def test_homing_log_row_cells(tmp_path):
 
     assert len(rows) == 2
     assert rows[0] == HOMING_LOG_COLUMNS
-    assert rows[1] == ["2026-12-16T09:30:05", "B", "3", "", "", "", "", "x"]
+    assert rows[1] == [
+        "2026-12-16T09:30:05", "B", "3", "", "", "", "", "x", "2.0", "256000",
+    ]
+
+
+def test_homing_log_rows_record_the_rest_pause_and_sd(tmp_path):
+    path = append_homing_log_row(
+        HomingLogRow(time=datetime(2026, 12, 18, 16, 0, 0), axis="A",
+                     stop_code=10, home_drift_counts=3),
+        directory=tmp_path,
+    )
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    assert rows[0][-2:] == ["rest_pause_s", "limit_decel_counts_per_sec2"]
+    assert rows[1][-2:] == ["2.0", "256000"]
+
+
+def test_an_old_header_is_upgraded_in_place_and_old_rows_kept(tmp_path):
+    old_header = HOMING_LOG_COLUMNS[:8]
+    assert old_header[-1] == "warning"
+    path = tmp_path / HOMING_LOG_FILENAME
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(old_header)
+        w.writerow(["2026-12-17T09:00:00", "C", "3", "-4", "", "", "", "old"])
+
+    append_homing_log_row(
+        HomingLogRow(time=datetime(2026, 12, 18, 16, 0, 0), axis="B",
+                     stop_code=10, home_drift_counts=2, warning="new"),
+        directory=tmp_path,
+    )
+
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    with open(path, newline="", encoding="utf-8") as f:
+        header = next(csv.reader(f))
+    assert header == HOMING_LOG_COLUMNS
+    assert len(rows) == 2
+    assert rows[0]["axis"] == "C"
+    assert rows[0]["home_drift_counts"] == "-4"
+    assert rows[0]["warning"] == "old"
+    assert rows[0]["rest_pause_s"] == ""
+    assert rows[0]["limit_decel_counts_per_sec2"] == ""
+    assert rows[1]["axis"] == "B"
+    assert rows[1]["warning"] == "new"
+    assert rows[1]["rest_pause_s"] == "2.0"
+    assert rows[1]["limit_decel_counts_per_sec2"] == "256000"

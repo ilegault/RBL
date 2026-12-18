@@ -11,12 +11,20 @@ per home to `homing_log.csv` (never overwrites or rotates), writing the header
 only when the file is new or empty. The directory is read from
 `rbl.config.paths` at call time so tests can redirect it, and there are no Qt
 imports so pure writers and tests stay independent of the GUI.
+
+The last two columns, `rest_pause_s` and `limit_decel_counts_per_sec2`, record
+the regime each home ran under (ADR 0013). Because the log is one continuous
+file across weeks, a file started before those columns existed has a shorter
+header; the first append after the upgrade rewrites it once with the new header
+and pads every existing row with empty cells, never dropping or reordering a
+row, so old homes read as "regime not recorded" rather than misaligned columns.
 """
 import csv
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from rbl.config import hardware_config as SC
 from rbl.config import paths
 
 HOMING_LOG_FILENAME = "homing_log.csv"
@@ -30,6 +38,8 @@ HOMING_LOG_COLUMNS = [
     "estimated_drift_spread_counts",
     "travel_since_zero",
     "warning",
+    "rest_pause_s",
+    "limit_decel_counts_per_sec2",
 ]
 
 
@@ -52,6 +62,7 @@ def append_homing_log_row(row: HomingLogRow, directory: Path | None = None) -> P
     target_dir = Path(paths.HOMING_DIR if directory is None else directory)
     target_dir.mkdir(parents=True, exist_ok=True)
     path = target_dir / HOMING_LOG_FILENAME
+    _upgrade_old_header(path)
     write_header = not path.exists() or path.stat().st_size == 0
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -70,5 +81,31 @@ def append_homing_log_row(row: HomingLogRow, directory: Path | None = None) -> P
             ),
             row.travel_since_zero,
             row.warning,
+            SC.REST_PAUSE_S,
+            SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2,
         ])
     return path
+
+
+def _upgrade_old_header(path: Path) -> None:
+    """Rewrite a log whose header is a strict prefix of HOMING_LOG_COLUMNS.
+
+    Every existing row is kept in order and padded with "" for the columns it
+    predates. A header that is not a prefix is left alone: that file is not one
+    this module wrote, and guessing at it could lose data.
+    """
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return
+    header = rows[0]
+    if header == HOMING_LOG_COLUMNS or header != HOMING_LOG_COLUMNS[: len(header)]:
+        return
+    width = len(HOMING_LOG_COLUMNS)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(HOMING_LOG_COLUMNS)
+        for r in rows[1:]:
+            w.writerow(r + [""] * (width - len(r)))
