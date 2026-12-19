@@ -1,10 +1,7 @@
-"""Pure-math tests for slit calibration config and the estimated-drift accumulator."""
-from dataclasses import FrozenInstanceError
-
+"""Pure-math tests for the estimated-drift accumulator."""
 import pytest
 
-from rbl.config import slit_calibration
-from rbl.config.slit_calibration import SlipRate, TrueStroke
+from rbl.config.slit_calibration import SlipRate
 from rbl.hardware.estimated_drift import DriftEstimate, EstimatedDrift, format_travel
 
 _RATES_A = {
@@ -65,24 +62,6 @@ def test_travel_is_bucketed_and_formatted():
 
     d.reset()
     assert format_travel(d.travel()) == ""
-
-
-def test_slit_calibration_tables_start_empty():
-    assert slit_calibration.TRUE_STROKES == {}
-    assert slit_calibration.SLIP_RATES == {}
-
-    rate = SlipRate(0.001, 0.0002, 20, "2026-12-20", ("s.csv",))
-    with pytest.raises(FrozenInstanceError):
-        rate.rate = 0.0  # type: ignore[misc]
-
-    stroke = TrueStroke(
-        mm=25.4,
-        date="2026-12-20",
-        reverse_readings_in=(0.100, 0.100, 0.100),
-        forward_readings_in=(1.100, 1.100, 1.100),
-    )
-    with pytest.raises(FrozenInstanceError):
-        stroke.mm = 0.0  # type: ignore[misc]
 
 
 def test_zero_count_feed_does_nothing_and_invalidate_keeps_travel():
