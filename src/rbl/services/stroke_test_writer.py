@@ -11,6 +11,11 @@ thimble true stroke, excluding any cycle marked as a stall.  Like
 edge_return_writer.py, the file is written once, flushed and closed before its
 path is returned, and `paths.HOMING_DIR` is read at call time so tests can
 redirect it.
+
+The last two columns, `rest_pause_s` and `limit_decel_counts_per_sec2`, record
+the regime the run ran under (ADR 0013): the rest pause before each leg and the
+limit-switch deceleration `SD` that ends it. Slip rates from before and after
+ADR 0013 are not the same experiment, and these columns keep them apart.
 """
 import csv
 from datetime import datetime
@@ -33,6 +38,8 @@ STROKE_CSV_COLUMNS = [
     "paired_axis",
     "cycle_end_time",
     "run_end_reason",
+    "rest_pause_s",
+    "limit_decel_counts_per_sec2",
 ]
 
 
@@ -74,5 +81,7 @@ def write_stroke_test_csv(
                 paired_axis,
                 ended_at,
                 run_end_reason,
+                SC.REST_PAUSE_S,
+                SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2,
             ])
     return path

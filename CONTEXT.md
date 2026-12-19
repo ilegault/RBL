@@ -510,6 +510,20 @@ Galil was last connected. Reconnecting the Galil or an emergency stop makes ever
 axis not zeroed again, and a stall makes the stalled axis not zeroed. A slit position on an axis that is not zeroed is an offset
 from wherever the controller happened to start, not a distance from beam centre.
 
+**Rest pause** — the 2.0 s an axis is held at rest after any move before the next motion
+command is sent to it, by any routine or by the operator. It exists so the motor never
+starts straight out of a stop, above all a hard limit stop. Stop and Emergency Stop never
+wait for it.
+
+**Limit stop** — a stop made by a limit switch. The controller brakes at its limit-switch
+deceleration (`SD`), ten times harder than an ordinary stop, so the axis coasts only a few
+counts past where the switch tripped (about 6 at 1800 cps).
+
+**Leg budget** — the most counts one move toward a switch may send before it is treated as
+a stall: the expected distance plus 1000, or 18,000 when the distance is not known. A motor
+that grinds without moving is stopped within about a second instead of running out its
+move.
+
 **Lost step** — a step the controller sent that the motor did not take. The
 controller still counts it, so the commanded position moves on and the jaw does
 not. A stalled stepper loses steps in whole groups of four full steps.
@@ -533,7 +547,8 @@ once, and no slip rate predicts it.
 **Stall** — one event in which a stepper loses a whole block of steps at once, hundreds to
 tens of thousands of counts, as opposed to the few counts a cycle that slip loses. A test
 cycle whose stop position jumps by stall size from the cycle before is a stall: the run
-ends, the rest of the queue is not started, and the operator is warned.
+ends, the rest of the queue is not started, and the operator is warned. A
+leg or `HM` that runs past its leg budget without stopping is also a stall.
 
 **Stroke test** — a measurement of slip by direction: move an axis out until the forward
 limit stops it and record the forward stop, then in until the reverse limit stops it and

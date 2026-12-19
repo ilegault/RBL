@@ -32,6 +32,11 @@ Each axis homes with NEC's `HM` sequence:
     appends one row to the homing log CSV (`homing_log_writer.py`) carrying the
     estimated drift and travel snapshot taken before the home moved the axis,
     and logs its path before any warning dialog.
+  - ADR 0013: a home whose `HM` ran out its leg budget (`HomeResult.stalled`)
+    un-zeroes the axis — single-axis or Auto-Home — because the jaw's position
+    is no longer known. On connect, `_SD` (the limit-switch deceleration that
+    `startup_sequence` sends) is read back and logged for every axis, with a
+    `!` line if it is not `LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2`.
 
 EDGE-RETURN AND STROKE TESTS (TEST QUEUE)
 ----------------------------------------
@@ -663,6 +668,10 @@ class AxisControls(QGroupBox):
         if success:
             # Homing ends on DP=0, so this axis is now zeroed on Beamline.
             self.beamline.mark_zeroed(self.axis)
+        elif self._last_home_result is not None and self._last_home_result.stalled:
+            # ADR 0013: a home whose HM ran out its leg budget leaves the
+            # position unknown, so a zero from an earlier home no longer holds.
+            self.beamline.clear_zeroed_axis(self.axis)
         self.log(f"{'✓' if success else '✗'} {msg}")
         if not success:
             QMessageBox.warning(self, "Homing failed", msg)
@@ -1914,6 +1923,10 @@ class MotorTab(QWidget):
 
     def _on_auto_axis_finished(self, axis: str, ok: bool, msg: str):
         if not ok:
+            # ADR 0013: a stalled home leaves the position unknown -> not zeroed.
+            result = self._auto_results.get(axis)
+            if result is not None and result.stalled:
+                self.beamline.clear_zeroed_axis(axis)
             self._auto_failures.append(msg)
         panel = self.axes.get(axis)
         if panel is None:
@@ -2047,6 +2060,19 @@ class MotorTab(QWidget):
                     )
                 except Exception as e:
                     self._log_line(f"! _HV for {axis}: {e}")
+            for axis in SC.AXIS_LETTERS:
+                try:
+                    v = self.galil.get_limit_decel(axis)
+                    self._log_line(
+                        f"# {axis} _SD = {v} cts/s^2 (limit-switch deceleration)"
+                    )
+                    if v != SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2:
+                        self._log_line(
+                            f"! {axis} _SD is {v}, expected "
+                            f"{SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2}"
+                        )
+                except Exception as e:
+                    self._log_line(f"! _SD for {axis}: {e}")
             self.worker = GalilPollWorker(self.galil, period_s=0.2)
             self.wire_poll_worker(self.worker)
             self.worker.start()

@@ -31,6 +31,27 @@ clear at the stop, or home drift above `STALL_THRESHOLD_COUNTS`) on
 is that sequence for one axis, and `AutoHomeAllWorker` runs it over all four
 axes — either in non-opposing pairs (A+C, then B+D) or one axis at a time.
 
+REST PAUSE AND LEG BUDGET (ADR 0013)
+------------------------------------
+On 2026-12-18 axis D stalled on a stroke-test out leg that started a fraction
+of a second after a hard reverse-limit stop; the controller ground on for about
+55,400 counts because a leg was allowed 100,000 and a stall was only checked
+after a leg reached a switch. Hand moves never did it. So:
+
+  * Rest pause. Every automated motion command these routines send — the
+    pre-home move, `HM`, the edge-return out move and release sweep, each stroke
+    leg — is preceded by `AxisHomeRoutine.rest_pause()`: `REST_PAUSE_S` (2.0 s)
+    at rest, in fixed sleep slices so Cancel stays live and tests can count it.
+    `creep_to_release`, `back_out_of_home` and `SwitchMapRoutine` do not get it:
+    they are being retired (ADR 0013 decision 6).
+  * Leg budget. A stroke leg moves `FULL_STROKE_LEG_BUDGET_COUNTS` (18,000),
+    longer than any stroke; one that ends at its commanded end (`_SC` 1) without
+    its limit is a stall. An `HM` is stopped as a stall once `_TD` has moved more
+    than its expected distance + `LEG_BUDGET_MARGIN_COUNTS`. A stalled home sets
+    `HomeResult.stalled` and the Slits tab marks the axis not zeroed.
+  * `SD` (limit-switch deceleration) is sent on purpose by `startup_sequence`;
+    speeds are unchanged.
+
 EDGE-RETURN TEST
 ----------------
 `EdgeReturnRoutine` measures repeatability on one axis at `approach_speed`:
@@ -43,7 +64,9 @@ never calls `define_zero` or `define_encoder_zero`. If a cycle's stop position
 jumps by more than `STALL_THRESHOLD_COUNTS` from the cycle before, the routine
 flags that reading as a stall and returns immediately without creeping or
 moving the axis further, so a stalled jaw is never driven again unattended
-(ADR 0012 decision 8).
+(ADR 0012 decision 8). Each cycle's `HM` has a leg budget of `out_counts +
+LEG_BUDGET_MARGIN_COUNTS`; an `HM` that runs it out ends the run with a reading
+flagged `stall` (ADR 0013).
 
 STROKE TEST (ADR 0012 decision 7)
 ---------------------------------
@@ -52,7 +75,10 @@ STROKE TEST (ADR 0012 decision 7)
 forward limit stops the axis (`forward_stop_counts`), checks for a stall against
 the cycle before, then moves in until the reverse limit stops it
 (`reverse_stop_counts`) and checks for a reverse stall. It never calls `home`,
-`define_zero`, or `define_encoder_zero`.
+`define_zero`, or `define_encoder_zero`. Each leg rests `REST_PAUSE_S` first
+and moves the leg budget `STROKE_TEST_MOVE_COUNTS` (= 18,000); a leg that ends
+at its commanded end without its limit is reported as a stall (ADR 0013), so
+the first cycle of a run is covered too, not only cycles with a cycle before.
 """
 import threading
 import time
@@ -140,6 +166,7 @@ class HomeResult:
     stop_code: int | None
     home_drift_counts: int | None
     warnings: tuple[str, ...]
+    stalled: bool = False   # ADR 0013: the HM ran out its leg budget; the axis is not zeroed
 
 
 class AxisHomeRoutine:
@@ -160,6 +187,7 @@ class AxisHomeRoutine:
     _SEEK_SETTLE_S = 0.5    # let BG actually start the move before believing _BG
     _SEEK_POLL_S   = 0.1    # how often the home move polls _BG
     _IDLE_POLL_S   = 0.2
+    _REST_SLICE_S  = 0.1    # rest_pause sleeps in slices this long so Cancel stays live
 
     def __init__(self, galil: GalilController, axis: str,
                  progress=None, cancelled=None, zeroed: bool = False):
@@ -169,6 +197,8 @@ class AxisHomeRoutine:
         self._cancelled     = cancelled or (lambda: False)
         self.zeroed         = bool(zeroed)
         self.result: HomeResult | None = None
+        self.last_pre_home_moved = False      # did the last pre_home_move actually move?
+        self.last_home_move_stalled = False   # did the last home_move run out its budget?
 
     # ---- The whole routine ---------------------------------------------------
 
@@ -182,8 +212,15 @@ class AxisHomeRoutine:
         stop (reading `home_drift_counts` if `self.zeroed`). Warnings never fail
         the home. Always restores the slit speed to
         `DEFAULT_SPEED_COUNTS_PER_SEC` in `finally`.
+
+        ADR 0013: the axis rests `REST_PAUSE_S` before the pre-home move and
+        before `HM`, and the `HM` is stopped and reported as a stall
+        (`HomeResult.stalled`) once it has sent more than its leg budget:
+        `PRE_HOME_MOVE_COUNTS + LEG_BUDGET_MARGIN_COUNTS` after a pre-home move,
+        `FULL_STROKE_LEG_BUDGET_COUNTS` from anywhere else.
         """
         axis = self.axis
+        self.last_home_move_stalled = False
         stop: int | None = None
         code: int | None = None
         drift: int | None = None
@@ -198,6 +235,7 @@ class AxisHomeRoutine:
                 stop_code=code,
                 home_drift_counts=drift,
                 warnings=warnings,
+                stalled=self.last_home_move_stalled,
             )
             return success, message
 
@@ -205,7 +243,14 @@ class AxisHomeRoutine:
             ok, msg = self.pre_home_move()
             if not ok:
                 return _finish(False, msg)
-            ok, msg, stop = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC)
+            # ADR 0013 leg budget: after a pre-home move the home switch is
+            # about PRE_HOME_MOVE_COUNTS away; from anywhere else, up to a full stroke.
+            budget = (
+                SC.PRE_HOME_MOVE_COUNTS + SC.LEG_BUDGET_MARGIN_COUNTS
+                if self.last_pre_home_moved
+                else SC.FULL_STROKE_LEG_BUDGET_COUNTS
+            )
+            ok, msg, stop = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC, budget)
             if not ok or stop is None:
                 return _finish(False, msg)
             self._progress(f"{axis}: home pass — stopped at {stop} cts")
@@ -254,7 +299,10 @@ class AxisHomeRoutine:
         On the forward limit, or when both home switch and reverse limit are
         clear, no move is made. Otherwise moves out `PRE_HOME_MOVE_COUNTS` at
         `DEFAULT_SPEED_COUNTS_PER_SEC` and verifies both switches read clear.
+        Rests `REST_PAUSE_S` before the move (ADR 0013) and records whether it
+        moved in `last_pre_home_moved`, which sets the home move's leg budget.
         """
+        self.last_pre_home_moved = False
         g, axis = self.galil, self.axis
         sw = g.get_switch_states(axis)
         if sw["forward_switch"]:
@@ -270,8 +318,11 @@ class AxisHomeRoutine:
             f"{axis}: pre-home move ({counts} counts at "
             f"{SC.DEFAULT_SPEED_COUNTS_PER_SEC} cps)…"
         )
+        if not self.rest_pause():
+            return False, f"{axis}: cancelled in the pre-home move"
         g.set_speed(axis, SC.DEFAULT_SPEED_COUNTS_PER_SEC)
         g.move_relative(axis, counts)
+        self.last_pre_home_moved = True
         if not self.wait_idle(timeout=15.0):
             if self._cancelled():
                 return False, f"{axis}: cancelled in the pre-home move"
@@ -321,14 +372,29 @@ class AxisHomeRoutine:
 
     # ---- Phase 1: HM home move (ADR 0010) -----------------------------------
 
-    def home_move(self, speed: int) -> tuple[bool, str, int | None]:
+    def home_move(
+        self, speed: int, budget_counts: int | None = None
+    ) -> tuple[bool, str, int | None]:
         """Run `HM` + `BG` at `speed`, wait until at rest, then check stop state.
 
         Every switch and stop-code read happens strictly after `wait_at_rest`
         so trailing step pulses cannot produce a stale reading (ADR 0010).
         Accepts only home switch tripped with stop code in
         `HOME_ACCEPTED_STOP_CODES` (3 or 10).
+
+        ADR 0013: the axis rests `REST_PAUSE_S` before `HM` is sent. While the
+        `HM` runs, the step pulses sent (`_TD` against its value before the
+        move) are checked against `budget_counts` (default
+        `FULL_STROKE_LEG_BUDGET_COUNTS`). An `HM` that sends more than its
+        budget without stopping is grinding against a jaw that is not moving:
+        it is stopped, `last_home_move_stalled` is set, and the move fails as
+        a stall — at most about `LEG_BUDGET_MARGIN_COUNTS` of grinding, not
+        the `HOME_SEEK_TIMEOUT_S` it once was.
         """
+        self.last_home_move_stalled = False
+        budget = (
+            SC.FULL_STROKE_LEG_BUDGET_COUNTS if budget_counts is None else budget_counts
+        )
         g, axis = self.galil, self.axis
         if self._cancelled():
             return False, f"{axis}: cancelled during the home move", None
@@ -344,6 +410,9 @@ class AxisHomeRoutine:
             f"{axis}: homing (HM) at {speed} cps "
             f"({SC.cps_to_mm_per_sec(axis, speed):.2f} mm/s)…"
         )
+        td0 = int(g.get_step_count(axis))
+        if not self.rest_pause():
+            return False, f"{axis}: cancelled during the home move", None
         g.set_speed(axis, speed)
         g.home(axis)
         time.sleep(self._SEEK_SETTLE_S)   # BG has to take effect before _BG means anything
@@ -358,6 +427,17 @@ class AxisHomeRoutine:
                 return (
                     False,
                     f"{axis}: timed out after {SC.HOME_SEEK_TIMEOUT_S:.0f} s in the home move",
+                    None,
+                )
+            sent = abs(int(g.get_step_count(axis)) - td0)
+            if sent > budget:
+                g.stop(axis)
+                self.wait_at_rest(timeout=15.0)
+                self.last_home_move_stalled = True
+                return (
+                    False,
+                    f"{axis}: stall in the home move — {sent} cts sent without reaching "
+                    f"the home switch (budget {budget}) — stopped",
                     None,
                 )
             time.sleep(self._SEEK_POLL_S)
@@ -455,6 +535,8 @@ class AxisHomeRoutine:
         """
         g, axis = self.galil, self.axis
         lo = g.get_position(axis)
+        if not self.rest_pause():   # ADR 0013
+            return False, f"{axis}: cancelled while sweeping off the home switch", None
         g.set_speed(axis, speed)
         g.move_relative(axis, SC.HOME_CREEP_MAX_COUNTS)
 
@@ -535,6 +617,18 @@ class AxisHomeRoutine:
             pass
 
     # ---- Shared wait ---------------------------------------------------------
+
+    def rest_pause(self) -> bool:
+        """Hold the axis at rest for REST_PAUSE_S before the next motion command (ADR 0013).
+
+        A fixed number of sleep slices, never a wall-clock deadline, because the tests patch
+        time.sleep and must be able to count the pause. Returns False as soon as cancelled.
+        """
+        for _ in range(round(SC.REST_PAUSE_S / self._REST_SLICE_S)):
+            if self._cancelled():
+                return False
+            time.sleep(self._REST_SLICE_S)
+        return True
 
     def wait_idle(self, timeout: float = 30.0) -> bool:
         deadline = time.time() + timeout
@@ -863,12 +957,36 @@ class EdgeReturnRoutine:
                         readings,
                     )
 
+                if not home.rest_pause():
+                    return (
+                        False,
+                        f"{axis}: edge-return cancelled after {k - 1} cycles",
+                        readings,
+                    )
                 g.set_speed(axis, out_speed)
                 g.move_relative(axis, self.out_counts)
                 if not home.wait_idle(timeout=60.0):
                     return False, f"{axis}: timeout on cycle {k}/{self.cycles}", readings
 
-                ok, msg, stop = home.home_move(self.approach_speed)
+                ok, msg, stop = home.home_move(
+                    self.approach_speed, self.out_counts + SC.LEG_BUDGET_MARGIN_COUNTS
+                )
+                if not ok and home.last_home_move_stalled:
+                    # ADR 0013: the stall is carried by reading.stall (read by
+                    # edge_return_queue.run_stalled), never by the message text.
+                    pos = g.get_position(axis)
+                    readings.append(
+                        EdgeReturnReading(
+                            pos,
+                            pos,
+                            edge_lo_counts=None,
+                            edge_hi_counts=None,
+                            ended_at=self._clock(),
+                            stop_code=g.get_stop_code(axis),
+                            stall=True,
+                        )
+                    )
+                    return False, msg, readings
                 if not ok or stop is None:
                     return False, msg, readings
                 stop_code = g.get_stop_code(axis)
@@ -990,8 +1108,10 @@ class StrokeTestRoutine:
     """Move an axis limit-to-limit at 1800 cps and record both stops per cycle.
 
     Never calls `home`, `define_zero`, or `define_encoder_zero`, and never
-    raises. Uses `AxisHomeRoutine` only for `wait_at_rest` and
-    `_restore_speeds`.
+    raises. Uses `AxisHomeRoutine` only for `rest_pause`, `wait_at_rest` and
+    `_restore_speeds`. Every leg starts after a `rest_pause` and moves at most
+    the leg budget; a leg that stops at its commanded end (stop code
+    `STOP_CODE_COMMANDED_END`) without its limit switch is a stall (ADR 0013).
     """
 
     def __init__(
@@ -1032,6 +1152,12 @@ class StrokeTestRoutine:
                     )
 
                 # Out leg
+                if not home.rest_pause():
+                    return (
+                        False,
+                        f"{axis}: stroke test cancelled after {k - 1} cycles",
+                        readings,
+                    )
                 g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)
                 g.move_relative(axis, SC.STROKE_TEST_MOVE_COUNTS)
                 ok, rest_msg = home.wait_at_rest(timeout=SC.STROKE_TEST_LEG_TIMEOUT_S)
@@ -1055,6 +1181,20 @@ class StrokeTestRoutine:
                 fcode = g.get_stop_code(axis)
                 fwd = g.get_position(axis)
                 if not sw["forward_switch"]:
+                    if fcode == SC.STOP_CODE_COMMANDED_END:
+                        # ADR 0013: the leg sent its whole budget and no limit stopped it
+                        readings.append(
+                            StrokeReading(
+                                fwd, fcode, None, None, stall=True, ended_at=self._clock()
+                            )
+                        )
+                        return (
+                            False,
+                            f"{axis}: stall on cycle {k}/{self.cycles} — out leg sent "
+                            f"{SC.STROKE_TEST_MOVE_COUNTS} cts without reaching the "
+                            f"forward limit — run stopped",
+                            readings,
+                        )
                     return (
                         False,
                         f"{axis}: out leg of cycle {k} came to rest at {fwd} cts "
@@ -1083,6 +1223,12 @@ class StrokeTestRoutine:
                     )
 
                 # In leg
+                if not home.rest_pause():
+                    return (
+                        False,
+                        f"{axis}: stroke test cancelled after {k - 1} cycles",
+                        readings,
+                    )
                 g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)
                 g.move_relative(axis, -SC.STROKE_TEST_MOVE_COUNTS)
                 ok, rest_msg = home.wait_at_rest(timeout=SC.STROKE_TEST_LEG_TIMEOUT_S)
@@ -1106,6 +1252,19 @@ class StrokeTestRoutine:
                 rcode = g.get_stop_code(axis)
                 rev = g.get_position(axis)
                 if not sw["reverse_switch"]:
+                    if rcode == SC.STOP_CODE_COMMANDED_END:
+                        readings.append(
+                            StrokeReading(
+                                fwd, fcode, rev, rcode, stall=True, ended_at=self._clock()
+                            )
+                        )
+                        return (
+                            False,
+                            f"{axis}: stall on cycle {k}/{self.cycles} — in leg sent "
+                            f"{SC.STROKE_TEST_MOVE_COUNTS} cts without reaching the "
+                            f"reverse limit — run stopped",
+                            readings,
+                        )
                     return (
                         False,
                         f"{axis}: in leg of cycle {k} came to rest at {rev} cts "

@@ -11,6 +11,11 @@ first reading, so the three pass speeds can be compared afterwards.  The file
 is written once, at the end of the run, and is flushed and closed before the
 path is returned, so a caller can open it immediately.  The directory is read
 from rbl.config.paths at call time so tests can redirect it.
+
+The last two columns, `rest_pause_s` and `limit_decel_counts_per_sec2`, record
+the regime the run ran under (ADR 0013): the rest pause before every motion
+command and the limit-switch deceleration `SD`. Runs from before ADR 0013 have
+no such columns, so the two regimes stay separable.
 """
 import csv
 from datetime import datetime
@@ -38,6 +43,8 @@ CSV_COLUMNS = [
     "paired_axis",
     "cycle_end_time",
     "run_end_reason",
+    "rest_pause_s",
+    "limit_decel_counts_per_sec2",
 ]
 
 
@@ -98,5 +105,7 @@ def write_edge_return_csv(
                     paired_axis,
                     ended_at,
                     run_end_reason,
+                    SC.REST_PAUSE_S,
+                    SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2,
                 ])
     return path
