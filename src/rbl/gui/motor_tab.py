@@ -61,15 +61,6 @@ homing axis is the thing to prevent) but never its Stop, its Home button —
 which reads Cancel while running — or the EMERGENCY STOP, which additionally
 cancels every run in progress, because an abort that the next pass undoes a
 second later is not a stop.
-
-SWITCH MAP
-----------
-"Switch Map — Where the Switches Change" runs SwitchMapWorker on one axis,
-stepping slowly in through the home switch and reverse limit and back out to
-measure trip/release positions and hysteresis. It NEVER defines zero. While it
-runs it locks that axis's motion controls, the auto-home button, the
-edge-return button, and the Approach speed box, and refuses to start alongside
-any homing or edge-return run.
 """
 import dataclasses
 from collections.abc import Sequence
@@ -107,10 +98,8 @@ from rbl.hardware.galil_workers import (
     HomeResult,
     HomingWorker,
     StrokeTestWorker,
-    SwitchMapWorker,
 )
 from rbl.hardware.stroke_test import StrokeReading
-from rbl.hardware.switch_map import SwitchMapRow
 from rbl.services.edge_return_queue import (
     EdgeReturnQueueRow,
     StrokeQueueRow,
@@ -122,7 +111,6 @@ from rbl.services.edge_return_queue import (
 from rbl.services.edge_return_writer import write_edge_return_csv
 from rbl.services.homing_log_writer import HomingLogRow, append_homing_log_row
 from rbl.services.stroke_test_writer import write_stroke_test_csv
-from rbl.services.switch_map_writer import write_switch_map_csv
 
 
 def dp_axes(command: str) -> str:
@@ -898,7 +886,6 @@ class MotorTab(QWidget):
         # ── Automatic homing (all four axes) ────────────────────────────────
         left_layout.addWidget(self._build_auto_home_box())
         left_layout.addWidget(self._build_edge_return_box())
-        left_layout.addWidget(self._build_switch_map_box())
 
         # ── 4 axis panels in 2×2 grid ────────────────────────────────────────
         grid = QGridLayout()
@@ -910,7 +897,6 @@ class MotorTab(QWidget):
                 busy_fn=lambda: (
                     bool(self._edge_workers)
                     or self._edge_queue_running
-                    or self._switch_worker is not None
                 ),
             )
             panel.homing_state_changed.connect(self._update_approach_speed_enabled)
@@ -1278,113 +1264,7 @@ class MotorTab(QWidget):
         return (self._auto_worker_running()
                 or bool(self._edge_workers)
                 or self._edge_queue_running
-                or self._switch_worker is not None
                 or any(p.homing_active() for p in self.axes.values()))
-
-    _SWITCH_NOTE_STANDING = (
-        "Steps one axis in through the home switch and the reverse limit, "
-        "one count at a time, then back out, and records where each switch "
-        "trips and releases. Never sets zero."
-    )
-    _SWITCH_NOTE_REFUSED = (
-        "Switch map needs a connected Galil and no homing or edge-return "
-        "test in progress."
-    )
-
-    def _build_switch_map_box(self) -> QGroupBox:
-        """The switch map: step slowly through home and reverse limit without DP."""
-        box = QGroupBox("Switch Map — Where the Switches Change")
-        lay = QVBoxLayout(box)
-        lay.setSpacing(4)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-
-        self.cbo_switch_axis = NoScrollComboBox()
-        for letter in SC.AXIS_LETTERS:
-            self.cbo_switch_axis.addItem(f"{letter} — {SC.AXIS_NAMES[letter]}", letter)
-        row.addWidget(QLabel("Axis"))
-        row.addWidget(self.cbo_switch_axis)
-
-        self.btn_switch_run = QPushButton("Run switch map")
-        self.btn_switch_run.clicked.connect(self._on_switch_run_clicked)
-        row.addWidget(self.btn_switch_run, stretch=1)
-        lay.addLayout(row)
-
-        self.lbl_switch_live = QLabel("")
-        self.lbl_switch_live.setStyleSheet("font-family: monospace; font-size: 12px;")
-        lay.addWidget(self.lbl_switch_live)
-
-        self.lbl_switch_note = QLabel(self._SWITCH_NOTE_STANDING)
-        self.lbl_switch_note.setWordWrap(True)
-        self.lbl_switch_note.setStyleSheet(
-            theme.status_label(theme.NEUTRAL, bold=False) + "font-size: 12px;")
-        lay.addWidget(self.lbl_switch_note)
-
-        self._switch_worker = None
-        self._switch_axis = ""
-        self._switch_locked_axis = ""
-        return box
-
-    def _set_switch_note(self, text: str, role: str = theme.NEUTRAL):
-        self.lbl_switch_note.setText(text)
-        self.lbl_switch_note.setStyleSheet(
-            theme.status_label(role, bold=False) + "font-size: 12px;")
-
-    def _on_switch_run_clicked(self):
-        if self._switch_worker is not None:
-            self._switch_worker.cancel()
-            self._set_switch_note("Cancelling after the current step…", theme.WARN)
-            return
-        if not self.galil.connected or self._any_homing_active():
-            self._set_switch_note(self._SWITCH_NOTE_REFUSED, theme.WARN)
-            return
-        axis = self.cbo_switch_axis.currentData()
-        self._switch_axis = axis
-        self._switch_locked_axis = axis
-        self.axes[axis].set_motion_controls_enabled(False)
-        self.btn_auto_home_seq.setEnabled(False)
-        self.btn_edge_run.setEnabled(False)
-        self.btn_stroke_run.setEnabled(False)
-        self.btn_edge_queue_run.setEnabled(False)
-        self.btn_switch_run.setText("Cancel switch map")
-        self.lbl_switch_live.setText("")
-        self._set_switch_note(f"Switch map running on axis {axis}…", theme.WARN)
-        self._log_line(f"# Switch map on {axis}")
-        worker = SwitchMapWorker(self.galil, axis, self)
-        self._switch_worker = worker
-        self._update_approach_speed_enabled()
-        worker.progress.connect(self._log_line)
-        worker.row.connect(self._on_switch_row)
-        worker.done.connect(self._on_switch_done)
-        worker.start()
-
-    def _on_switch_row(self, row: SwitchMapRow):
-        f = "●" if row.forward else "○"
-        r = "●" if row.reverse else "○"
-        h = "●" if row.home else "○"
-        self.lbl_switch_live.setText(
-            f"step {row.step} — {row.position_counts} cts — F{f} R{r} H{h}"
-        )
-
-    def _on_switch_done(self, ok: bool, msg: str, rows: list):
-        rows = list(rows)
-        if not ok:
-            self._log_line("✗ " + msg)
-        if rows:
-            path = write_switch_map_csv(self._switch_axis, rows)
-            self._log_line(f"# Switch map CSV: {path}")
-        self._switch_worker = None
-        axis = self._switch_locked_axis
-        if axis:
-            self.axes[axis].set_motion_controls_enabled(True)
-        self._switch_locked_axis = ""
-        self.btn_auto_home_seq.setEnabled(self.galil.connected)
-        self.btn_edge_run.setEnabled(True)
-        self.btn_stroke_run.setEnabled(True)
-        self.btn_edge_queue_run.setEnabled(True)
-        self._update_approach_speed_enabled()
-        self.btn_switch_run.setText("Run switch map")
-        self._set_switch_note(msg, theme.FAULT if not ok else theme.NEUTRAL)
 
     def _set_edge_settings_enabled(self, enabled: bool):
         self.cbo_edge_axis.setEnabled(enabled)
@@ -1949,7 +1829,6 @@ class MotorTab(QWidget):
             not self._auto_homing_locked
             and not self._edge_workers
             and not self._edge_queue_running
-            and self._switch_worker is None
             and not any(p._homing_in_progress for p in self.axes.values())
         )
         self.spn_approach_speed.setEnabled(enabled)
@@ -2127,8 +2006,6 @@ class MotorTab(QWidget):
             self._edge_queue_cancelled = True
         for worker in list(self._edge_workers.values()):
             worker.cancel()
-        if self._switch_worker is not None:
-            self._switch_worker.cancel()
         for panel in self.axes.values():
             panel.cancel_homing()
 
