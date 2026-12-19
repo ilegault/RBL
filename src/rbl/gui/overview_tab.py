@@ -230,6 +230,10 @@ class OverviewTab(QWidget):
         self._redraw_timer.setInterval(self._REDRAW_INTERVAL_MS)
         self._redraw_timer.timeout.connect(self._redraw)
 
+        self._rest_timer = QTimer(self)
+        self._rest_timer.setInterval(50)
+        self._rest_timer.timeout.connect(self._on_rest_tick)
+
     # ---- Construction ----------------------------------------------------------
 
     def _build_status_strip(self) -> QHBoxLayout:
@@ -894,6 +898,7 @@ class OverviewTab(QWidget):
         super().hideEvent(event)
         self._visible = False
         self._redraw_timer.stop()
+        self._rest_timer.stop()
 
     # ---- Redraw (expensive-ish: touches every widget) --------------------------
 
@@ -913,8 +918,33 @@ class OverviewTab(QWidget):
         fwhm = scope.fwhm_seconds if scope.connected else float("nan")
         self.beam.set_fwhm(fwhm)
 
+    @property
+    def rest_timer(self) -> QTimer:
+        """50 ms timer animating the slit Move rest bars while any slit rests."""
+        return self._rest_timer
+
+    def _on_rest_tick(self):
+        any_resting = False
+        for slit, ctrl in self.slits.items():
+            letter = self.beamline.axis_letter_for(slit)
+            if letter is None:
+                continue
+            fraction = self.beamline.rest_fraction(letter)
+            ctrl.set_rest_fraction(fraction)
+            if fraction < 1.0:
+                any_resting = True
+        self._sync_rest_timer(any_resting)
+
+    def _sync_rest_timer(self, any_resting: bool):
+        if any_resting:
+            if not self._rest_timer.isActive():
+                self._rest_timer.start()
+        elif self._rest_timer.isActive():
+            self._rest_timer.stop()
+
     def _redraw_slits(self):
         motors = self._motors
+        any_resting = False
         for slit, ctrl in self.slits.items():
             axis = motors.axes.get(slit)
             stale = not motors.connected or axis is None
@@ -927,8 +957,14 @@ class OverviewTab(QWidget):
             ctrl.set_enabled(motors.connected)
             # Nothing below the homed position once the axis is zeroed.
             letter = self.beamline.axis_letter_for(slit)
+            if letter is not None:
+                fraction = self.beamline.rest_fraction(letter)
+                ctrl.set_rest_fraction(fraction)
+                if fraction < 1.0:
+                    any_resting = True
             zeroed = bool(axis is not None and axis.zeroed and letter is not None)
             ctrl.set_floor_mm(SC.MM_ZERO_OFFSET[letter] if zeroed else None)
+        self._sync_rest_timer(any_resting)
 
         if motors.connected and not self._motors_were_connected:
             # Link just came up: start each target box at the live position so

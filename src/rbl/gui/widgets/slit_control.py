@@ -33,6 +33,7 @@ from rbl.config import hardware_config as SC
 from rbl.gui import theme
 from rbl.gui.widgets.inputs import QuietDoubleSpinBox, unit_row
 from rbl.gui.widgets.mini import MiniBar
+from rbl.gui.widgets.rest_bar import rest_bar_style
 
 
 class SlitControl(QWidget):
@@ -44,6 +45,8 @@ class SlitControl(QWidget):
         super().__init__(parent)
         self.slit = slit
         self._position_mm = None      # last live position, None when unknown
+        self._controls_enabled = False
+        self._rest_fraction = 1.0
 
         # Four of these stack in a column; each keeps its natural height rather
         # than growing to share the slack, which would spread three rows of
@@ -87,6 +90,7 @@ class SlitControl(QWidget):
             "QPushButton:hover { background:#0063b1; }"
             "QPushButton:disabled { background:#c0c0c0; color:#888; }"
         )
+        self._btn_move_base_style = self.btn_move.styleSheet()
         self.btn_move.clicked.connect(self._move_to_target)
 
         # The unit sits in a label beside the box, never inside it as a
@@ -153,8 +157,25 @@ class SlitControl(QWidget):
             self.spn_target.setValue(self._position_mm)
 
     def set_enabled(self, on: bool):
-        for w in (self.spn_target, self.btn_move):
-            w.setEnabled(on)
+        self._controls_enabled = bool(on)
+        self.spn_target.setEnabled(on)
+        self._apply_rest()
+
+    def set_rest_fraction(self, fraction: float):
+        """Show the post-move rest pause progress across Move and gate it."""
+        self._rest_fraction = float(fraction)
+        self._apply_rest()
+
+    def _apply_rest(self):
+        rested = self._rest_fraction >= 1.0
+        self.btn_move.setEnabled(self._controls_enabled and rested)
+        style = (
+            self._btn_move_base_style
+            if rested
+            else self._btn_move_base_style + rest_bar_style(self._rest_fraction)
+        )
+        if self.btn_move.styleSheet() != style:
+            self.btn_move.setStyleSheet(style)
 
     # ---- Control out ---------------------------------------------------------
 
