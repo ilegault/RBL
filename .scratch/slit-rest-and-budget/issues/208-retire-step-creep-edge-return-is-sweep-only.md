@@ -1,6 +1,6 @@
 # 208: Retire Step creep - edge-return finds the release edge by sweep only
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
