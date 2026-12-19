@@ -1,6 +1,6 @@
 # 207: Move and Jog buttons wait out the rest pause with a grey bar
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
