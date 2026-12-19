@@ -12,12 +12,13 @@ only when the file is new or empty. The directory is read from
 `rbl.config.paths` at call time so tests can redirect it, and there are no Qt
 imports so pure writers and tests stay independent of the GUI.
 
-The last two columns, `rest_pause_s` and `limit_decel_counts_per_sec2`, record
-the regime each home ran under (ADR 0013). Because the log is one continuous
-file across weeks, a file started before those columns existed has a shorter
-header; the first append after the upgrade rewrites it once with the new header
-and pads every existing row with empty cells, never dropping or reordering a
-row, so old homes read as "regime not recorded" rather than misaligned columns.
+The last three columns, `rest_pause_s`, `limit_decel_counts_per_sec2`, and
+`limit_coast_counts`, record the regime each home ran under (ADR 0013). Because
+the log is one continuous file across weeks, a file started before those
+columns existed has a shorter header; the first append after the upgrade rewrites
+it once with the new header and pads every existing row with empty cells, never
+dropping or reordering a row, so old homes read as "regime not recorded" rather
+than misaligned columns.
 """
 import csv
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from rbl.config import hardware_config as SC
 from rbl.config import paths
+from rbl.hardware.limit_stop import limit_coast_counts
 
 HOMING_LOG_FILENAME = "homing_log.csv"
 
@@ -40,6 +42,7 @@ HOMING_LOG_COLUMNS = [
     "warning",
     "rest_pause_s",
     "limit_decel_counts_per_sec2",
+    "limit_coast_counts",
 ]
 
 
@@ -64,6 +67,10 @@ def append_homing_log_row(row: HomingLogRow, directory: Path | None = None) -> P
     path = target_dir / HOMING_LOG_FILENAME
     _upgrade_old_header(path)
     write_header = not path.exists() or path.stat().st_size == 0
+    coast = limit_coast_counts(
+        SC.HOMING_SPEED_COUNTS_PER_SEC,
+        SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2,
+    )
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if write_header:
@@ -83,6 +90,7 @@ def append_homing_log_row(row: HomingLogRow, directory: Path | None = None) -> P
             row.warning,
             SC.REST_PAUSE_S,
             SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2,
+            f"{coast:.1f}",
         ])
     return path
 
