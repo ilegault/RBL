@@ -918,6 +918,11 @@ class OverviewTab(QWidget):
         fwhm = scope.fwhm_seconds if scope.connected else float("nan")
         self.beam.set_fwhm(fwhm)
 
+    @property
+    def rest_timer(self) -> QTimer:
+        """50 ms timer animating the slit Move rest bars while any slit rests."""
+        return self._rest_timer
+
     def _on_rest_tick(self):
         any_resting = False
         for slit, ctrl in self.slits.items():

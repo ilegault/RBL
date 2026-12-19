@@ -458,6 +458,11 @@ class AxisControls(QGroupBox):
             w.setEnabled(on)
         self._apply_rest()
 
+    @property
+    def rest_timer(self) -> QTimer:
+        """50 ms timer animating the post-move rest bar while resting."""
+        return self._rest_timer
+
     def _on_rest_tick(self):
         self._apply_rest()
 
