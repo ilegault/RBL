@@ -1,6 +1,6 @@
 # 212: The leg budget is each axis's true stroke plus 1000
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -42,20 +42,20 @@ ADR 0013 set the full-stroke budget at 18,000 counts until true strokes were in 
 
 ## Acceptance criteria
 
-- [ ] Test `test_leg_budget_is_true_stroke_plus_margin` in `tests/test_leg_budget.py` (new):
+- [x] Test `test_leg_budget_is_true_stroke_plus_margin` in `tests/test_leg_budget.py` (new):
   - with `TRUE_STROKES` swapped for `{"A": TrueStroke(16201 / SC.STEPS_PER_MM["A"], "2026-12-18", (0, 0, 0), (0, 0, 0))}`, `leg_budget_counts("A")` is 17201
   - with the shipped table, A, B, C and D give 17201, 17271, 16700 and 17489
-- [ ] Test `test_leg_budget_falls_back_without_a_true_stroke` in `tests/test_leg_budget.py`:
+- [x] Test `test_leg_budget_falls_back_without_a_true_stroke` in `tests/test_leg_budget.py`:
   - with `TRUE_STROKES` swapped for `{}`, every axis gives 18000
   - with a table holding only A, B gives 18000
-- [ ] Test `test_a_stalled_stroke_leg_stops_at_the_axis_budget` in `tests/test_stroke_test_routine.py`. Use the slit simulator with a stall on the out leg, set up as the existing out-leg stall test in that file does, and `TRUE_STROKES` swapped for C at 15700 counts. Then:
+- [x] Test `test_a_stalled_stroke_leg_stops_at_the_axis_budget` in `tests/test_stroke_test_routine.py`. Use the slit simulator with a stall on the out leg, set up as the existing out-leg stall test in that file does, and `TRUE_STROKES` swapped for C at 15700 counts. Then:
   - the out leg's `move_relative` magnitude is 16700
   - the run fails, with a message containing `out leg sent 16700 cts`
-- [ ] Test `test_a_grinding_home_from_an_unknown_start_stops_at_the_axis_budget` in `tests/test_auto_home.py`. Use `_counts_sent_by_grinding_home(start_at=2000)` with `TRUE_STROKES` swapped for C at 15700 counts. Then:
+- [x] Test `test_a_grinding_home_from_an_unknown_start_stops_at_the_axis_budget` in `tests/test_auto_home.py`. Use `_counts_sent_by_grinding_home(start_at=2000)` with `TRUE_STROKES` swapped for C at 15700 counts. Then:
   - the home fails and is marked stalled
   - C is not zeroed
   - the counts sent are between 16700 and 17100
-- [ ] Existing tests still pass, including the five rewritten under step 5 (no test: CI's full suite)
+- [x] Existing tests still pass, including the five rewritten under step 5 (no test: CI's full suite)
 
 **What tests may fake:** `slit_calibration.TRUE_STROKES` (monkeypatched dict). The slit simulator, the routines and `leg_budget_counts` are real.
 
@@ -76,3 +76,5 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_l
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-19 (done):** Added `leg_budget_counts(axis_letter)` in `src/rbl/hardware/leg_budget.py` (reads `slit_calibration.TRUE_STROKES` at call time and returns `round(stroke.mm * SC.STEPS_PER_MM[axis_letter]) + SC.LEG_BUDGET_MARGIN_COUNTS`, or `SC.FULL_STROKE_LEG_BUDGET_COUNTS` when absent), wired it into `AxisHomeRoutine.run` (not-pre-home-moved branch) and `StrokeTestRoutine.run` (both legs and stall messages) in `src/rbl/hardware/galil_workers.py`, and removed `STROKE_TEST_MOVE_COUNTS` from `src/rbl/config/hardware_config.py`. Proved by `test_leg_budget_is_true_stroke_plus_margin` and `test_leg_budget_falls_back_without_a_true_stroke` (`tests/test_leg_budget.py`), `test_a_stalled_stroke_leg_stops_at_the_axis_budget` (`tests/test_stroke_test_routine.py`), `test_a_grinding_home_from_an_unknown_start_stops_at_the_axis_budget` (`tests/test_auto_home.py`), the five fallback tests rewritten in place with `TRUE_STROKES={}`, and the full CI suite on PR #288.

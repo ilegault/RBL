@@ -9,6 +9,8 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from rbl.config import hardware_config as SC
+from rbl.config import slit_calibration
+from rbl.config.slit_calibration import TrueStroke
 from rbl.hardware import galil_workers
 from rbl.hardware.galil_workers import StrokeTestRoutine, StrokeTestWorker
 from rbl.hardware.stroke_test import StrokeReading
@@ -161,7 +163,8 @@ def test_stroke_test_cancel_and_worker_done(qapp):
     assert len(emissions[0][2]) == 2
 
 
-def test_stroke_test_fails_on_in_leg_without_reverse_limit():
+def test_stroke_test_fails_on_in_leg_without_reverse_limit(monkeypatch):
+    monkeypatch.setattr(slit_calibration, "TRUE_STROKES", {})
     sim = _realistic_sim(reverse_trip_at=-200000, reverse_release_at=-199992)
 
     ok, msg, readings = StrokeTestRoutine(sim, "C", 2).run()
@@ -204,7 +207,8 @@ def test_every_stroke_leg_starts_after_a_rest_pause(monkeypatch):
     assert all(r >= SC.REST_PAUSE_S - 1e-9 for r in rests), rests
 
 
-def test_stroke_legs_move_the_leg_budget():
+def test_stroke_legs_move_the_leg_budget(monkeypatch):
+    monkeypatch.setattr(slit_calibration, "TRUE_STROKES", {})
     sim = _realistic_sim()
 
     ok, msg, _ = StrokeTestRoutine(sim, "C", 2).run()
@@ -215,7 +219,8 @@ def test_stroke_legs_move_the_leg_budget():
     assert all(m == SC.FULL_STROKE_LEG_BUDGET_COUNTS for m in magnitudes)
 
 
-def test_an_out_leg_that_runs_out_its_budget_is_a_stall():
+def test_an_out_leg_that_runs_out_its_budget_is_a_stall(monkeypatch):
+    monkeypatch.setattr(slit_calibration, "TRUE_STROKES", {})
     sim = _realistic_sim(stall_on_move={3: 20000})
 
     ok, msg, readings = StrokeTestRoutine(sim, "C", 3).run()
@@ -232,7 +237,32 @@ def test_an_out_leg_that_runs_out_its_budget_is_a_stall():
     assert sum(1 for c in sim.calls if c[0] == "move_relative") == 3
 
 
-def test_an_in_leg_that_runs_out_its_budget_is_a_stall():
+def test_a_stalled_stroke_leg_stops_at_the_axis_budget(monkeypatch):
+    monkeypatch.setattr(
+        slit_calibration,
+        "TRUE_STROKES",
+        {
+            "C": TrueStroke(
+                15700 / SC.STEPS_PER_MM["C"], "2026-12-18", (0, 0, 0), (0, 0, 0)
+            )
+        },
+    )
+    sim = _realistic_sim(stall_on_move={3: 20000})
+
+    ok, msg, readings = StrokeTestRoutine(sim, "C", 3).run()
+
+    out_magnitudes = [
+        args[1] for name, args in sim.calls if name == "move_relative" and args[1] > 0
+    ]
+    assert out_magnitudes == [16700, 16700]
+    assert ok is False
+    assert len(readings) == 2
+    assert readings[1].stall is True
+    assert "out leg sent 16700 cts" in msg
+
+
+def test_an_in_leg_that_runs_out_its_budget_is_a_stall(monkeypatch):
+    monkeypatch.setattr(slit_calibration, "TRUE_STROKES", {})
     sim = _realistic_sim(stall_on_move={2: 20000})
 
     ok, msg, readings = StrokeTestRoutine(sim, "C", 3).run()

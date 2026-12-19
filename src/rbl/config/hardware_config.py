@@ -134,7 +134,8 @@ REST_PAUSE_S = 2.0
 LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2 = 256000
 # ADR 0013: counts allowed past the expected distance
 LEG_BUDGET_MARGIN_COUNTS = 1000
-# ADR 0013: longest stroke on 2026-12-18 was ~16,650
+# ADR 0013: fallback full-stroke leg budget when slit_calibration.TRUE_STROKES
+# has no entry for an axis (longest stroke on 2026-12-18 was ~16,489 cts).
 FULL_STROKE_LEG_BUDGET_COUNTS = 18_000
 # _SC 1: stopped at the commanded end of an independent move
 STOP_CODE_COMMANDED_END = 1
@@ -142,10 +143,10 @@ STOP_CODE_COMMANDED_END = 1
 STALL_THRESHOLD_COUNTS = 1000
 
 # Stroke test (ADR 0012 decision 7): limit-to-limit legs at 1800 cps without homing
-# or zeroing. Each leg moves the leg budget (ADR 0013): longer than any slit's stroke,
+# or zeroing. Each leg moves the axis's leg budget (ADR 0013: true stroke + margin,
+# or FULL_STROKE_LEG_BUDGET_COUNTS fallback): longer than any slit's stroke,
 # so a limit ends each leg, and a leg that ends at its commanded end instead is a stall.
 STROKE_TEST_SPEED_COUNTS_PER_SEC = 1800
-STROKE_TEST_MOVE_COUNTS = FULL_STROKE_LEG_BUDGET_COUNTS  # ADR 0013 leg budget
 STROKE_TEST_LEG_TIMEOUT_S = 90.0
 STROKE_TEST_DEFAULT_CYCLES = 10
 

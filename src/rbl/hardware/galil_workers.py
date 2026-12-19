@@ -43,8 +43,9 @@ after a leg reached a switch. Hand moves never did it. So:
     `AxisHomeRoutine.rest_pause()`: `REST_PAUSE_S` (2.0 s) at rest, in fixed
     sleep slices so Cancel stays live and tests can count it (ADR 0013; with
     Step creep and the switch map retired, there are no exceptions).
-  * Leg budget. A stroke leg moves `FULL_STROKE_LEG_BUDGET_COUNTS` (18,000),
-    longer than any stroke; one that ends at its commanded end (`_SC` 1) without
+  * Leg budget. A stroke leg moves the axis's `leg_budget_counts(axis)`
+    (true stroke + `LEG_BUDGET_MARGIN_COUNTS`, or `FULL_STROKE_LEG_BUDGET_COUNTS`
+    fallback), longer than its stroke; one that ends at its commanded end (`_SC` 1) without
     its limit is a stall. An `HM` is stopped as a stall once `_TD` has moved more
     than its expected distance + `LEG_BUDGET_MARGIN_COUNTS`. A stalled home sets
     `HomeResult.stalled` and the Slits tab marks the axis not zeroed.
@@ -75,7 +76,8 @@ forward limit stops the axis (`forward_stop_counts`), checks for a stall against
 the cycle before, then moves in until the reverse limit stops it
 (`reverse_stop_counts`) and checks for a reverse stall. It never calls `home`,
 `define_zero`, or `define_encoder_zero`. Each leg rests `REST_PAUSE_S` first
-and moves the leg budget `STROKE_TEST_MOVE_COUNTS` (= 18,000); a leg that ends
+and moves `leg_budget_counts(axis)` (true stroke + `LEG_BUDGET_MARGIN_COUNTS`,
+or `FULL_STROKE_LEG_BUDGET_COUNTS` fallback); a leg that ends
 at its commanded end without its limit is reported as a stall (ADR 0013), so
 the first cycle of a run is covered too, not only cycles with a cycle before.
 """
@@ -90,6 +92,7 @@ from PySide6.QtCore import QThread, Signal
 from rbl.config import hardware_config as SC
 from rbl.hardware.edge_return import EdgeReturnReading
 from rbl.hardware.galil_driver import GalilController
+from rbl.hardware.leg_budget import leg_budget_counts
 from rbl.hardware.stall import is_stall
 from rbl.hardware.stroke_test import StrokeReading
 
@@ -210,7 +213,7 @@ class AxisHomeRoutine:
         before `HM`, and the `HM` is stopped and reported as a stall
         (`HomeResult.stalled`) once it has sent more than its leg budget:
         `PRE_HOME_MOVE_COUNTS + LEG_BUDGET_MARGIN_COUNTS` after a pre-home move,
-        `FULL_STROKE_LEG_BUDGET_COUNTS` from anywhere else.
+        `leg_budget_counts(axis)` from anywhere else.
         """
         axis = self.axis
         self.last_home_move_stalled = False
@@ -241,7 +244,7 @@ class AxisHomeRoutine:
             budget = (
                 SC.PRE_HOME_MOVE_COUNTS + SC.LEG_BUDGET_MARGIN_COUNTS
                 if self.last_pre_home_moved
-                else SC.FULL_STROKE_LEG_BUDGET_COUNTS
+                else leg_budget_counts(axis)
             )
             ok, msg, stop = self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC, budget)
             if not ok or stop is None:
@@ -1032,6 +1035,7 @@ class StrokeTestRoutine:
     def run(self) -> tuple[bool, str, list[StrokeReading]]:
         """Run all stroke cycles and return (success, message, readings). Never raises."""
         g, axis = self.galil, self.axis
+        budget = leg_budget_counts(axis)
         readings: list[StrokeReading] = []
         home = AxisHomeRoutine(g, axis, self._progress, self._cancelled)
         try:
@@ -1058,7 +1062,7 @@ class StrokeTestRoutine:
                         readings,
                     )
                 g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)
-                g.move_relative(axis, SC.STROKE_TEST_MOVE_COUNTS)
+                g.move_relative(axis, budget)
                 ok, rest_msg = home.wait_at_rest(timeout=SC.STROKE_TEST_LEG_TIMEOUT_S)
                 if not ok:
                     if self._cancelled():
@@ -1090,7 +1094,7 @@ class StrokeTestRoutine:
                         return (
                             False,
                             f"{axis}: stall on cycle {k}/{self.cycles} — out leg sent "
-                            f"{SC.STROKE_TEST_MOVE_COUNTS} cts without reaching the "
+                            f"{budget} cts without reaching the "
                             f"forward limit — run stopped",
                             readings,
                         )
@@ -1129,7 +1133,7 @@ class StrokeTestRoutine:
                         readings,
                     )
                 g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)
-                g.move_relative(axis, -SC.STROKE_TEST_MOVE_COUNTS)
+                g.move_relative(axis, -budget)
                 ok, rest_msg = home.wait_at_rest(timeout=SC.STROKE_TEST_LEG_TIMEOUT_S)
                 if not ok:
                     if self._cancelled():
@@ -1160,7 +1164,7 @@ class StrokeTestRoutine:
                         return (
                             False,
                             f"{axis}: stall on cycle {k}/{self.cycles} — in leg sent "
-                            f"{SC.STROKE_TEST_MOVE_COUNTS} cts without reaching the "
+                            f"{budget} cts without reaching the "
                             f"reverse limit — run stopped",
                             readings,
                         )
