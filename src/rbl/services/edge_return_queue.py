@@ -24,7 +24,6 @@ class EdgeReturnQueueRow:
     axes: str
     approach_speed: int
     out_speed: int | None
-    creep_mode: str
     cycles: int
     out_counts: int
 
@@ -59,7 +58,7 @@ def row_label(row: TestQueueRow) -> str:
     out_text = "at approach" if row.out_speed is None else f"{row.out_speed} cps"
     return (
         f"{axes_text} · {row.approach_speed} cps · out {out_text} · "
-        f"{row.creep_mode} · {row.cycles} cycles · {row.out_counts} cts"
+        f"{row.cycles} cycles · {row.out_counts} cts"
     )
 
 

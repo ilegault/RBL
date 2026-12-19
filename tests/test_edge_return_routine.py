@@ -3,7 +3,7 @@ Edge-return routine: repeatability measurement for slit homing without
 redefining zero.
 
 Each cycle moves out away from home at the approach speed, runs HM at the
-approach speed, records the stop position, then creeps out one count at a time
+approach speed, records the stop position, then sweeps out continuously
 to the release edge and records it without calling DP=0 or DE=0.
 """
 import os
@@ -42,7 +42,7 @@ def test_edge_return_collects_one_reading_per_cycle():
     ).run()
 
     assert ok is True
-    assert msg == "A: 3 edge returns at 58 cps"
+    assert msg == "A: 3 edge returns at 58 cps, sweep"
     assert readings == [
         EdgeReturnReading(-3, 6),
         EdgeReturnReading(-3, 6),
@@ -96,7 +96,7 @@ def test_edge_return_worker_emits_done_with_readings(qapp):
     assert len(emissions) == 1
     ok, msg, readings = emissions[0]
     assert ok is True
-    assert msg == "A: 3 edge returns at 58 cps"
+    assert msg == "A: 3 edge returns at 58 cps, sweep"
     assert readings == [
         EdgeReturnReading(-3, 6),
         EdgeReturnReading(-3, 6),
@@ -259,10 +259,10 @@ def test_edge_return_starts_off_the_switch_and_stops_on_a_bad_stop():
         clear,         # pre_home_move
         clear,         # cycle 1 pre-HM check
         home_and_rev,  # cycle 1 HM stop
-        clear,         # cycle 1 creep release
         clear,         # cycle 2 pre-HM check
         rev_only,      # cycle 2 HM bad stop
     ]
+    galil.sample_home_sweep.return_value = (False, 6, False)
 
     ok, msg, readings = EdgeReturnRoutine(
         galil, "A", 600, cycles=3, out_counts=2000
@@ -333,7 +333,7 @@ def test_sweep_brackets_the_release_edge():
         trip_at=-3, release_at=6, start_at=2000, sweep_counts_per_sample=3
     )
     ok, msg, readings = EdgeReturnRoutine(
-        sim, "A", 900, cycles=3, out_counts=2000, creep_mode="sweep"
+        sim, "A", 900, cycles=3, out_counts=2000
     ).run()
     assert ok is True, msg
     assert msg == "A: 3 edge returns at 900 cps, sweep"
@@ -362,7 +362,7 @@ def test_sweep_fails_when_the_switch_never_releases():
 
     ok, msg, readings = EdgeReturnRoutine(
         sim, "A", 900, cycles=3, out_counts=2000,
-        progress=on_progress, creep_mode="sweep",
+        progress=on_progress,
     ).run()
     assert ok is False
     assert msg == "A: home switch did not release within 400 counts — check the sensor"
@@ -382,7 +382,6 @@ def test_sweep_cancel_stops_the_axis():
     ok, msg, readings = EdgeReturnRoutine(
         sim, "A", 900, cycles=2, out_counts=2000,
         cancelled=lambda: sweep_move in sim.calls,
-        creep_mode="sweep",
     ).run()
     assert ok is False
     assert msg == "A: cancelled while sweeping off the home switch"
@@ -434,7 +433,7 @@ def test_edge_return_stops_on_a_stall_and_flags_the_reading():
 
 
 def test_a_stalled_cycle_moves_nothing_after_its_stop():
-    for creep_mode, sweep_step in (("step", 0), ("sweep", 3)):
+    for sweep_step in (1, 3):
         sim = SimGalil(
             trip_at=-3,
             release_at=6,
@@ -443,7 +442,7 @@ def test_a_stalled_cycle_moves_nothing_after_its_stop():
         )
 
         ok, _, readings = EdgeReturnRoutine(
-            sim, "A", 58, cycles=5, out_counts=2000, creep_mode=creep_mode
+            sim, "A", 58, cycles=5, out_counts=2000
         ).run()
 
         assert ok is False
@@ -488,7 +487,7 @@ def test_every_edge_return_motion_starts_after_a_rest_pause(monkeypatch):
     )
 
     ok, msg, readings = EdgeReturnRoutine(
-        sim, "A", 900, cycles=2, out_counts=2000, creep_mode="sweep"
+        sim, "A", 900, cycles=2, out_counts=2000
     ).run()
 
     assert ok is True, msg
@@ -521,3 +520,24 @@ def test_a_grinding_hm_is_stopped_at_its_budget_and_ends_the_run():
     before_hm = readings[0].edge_counts + 2000
     sent = before_hm - readings[-1].stop_counts
     assert 3000 <= sent <= 3400
+
+
+def test_edge_return_only_sweeps_to_the_release_edge():
+    sim = SimGalil(trip_at=-3, release_at=6)
+
+    ok, msg, readings = EdgeReturnRoutine(
+        sim, "A", 58, cycles=2, out_counts=2000
+    ).run()
+
+    assert ok is True, msg
+    assert len(readings) == 2
+    assert any(name == "sample_home_sweep" for name, _ in sim.calls)
+    home_indices = [i for i, c in enumerate(sim.calls) if c == ("home", ("A",))]
+    assert len(home_indices) == 2
+    for idx in home_indices:
+        next_home = next((j for j in home_indices if j > idx), len(sim.calls))
+        assert ("move_relative", ("A", 1)) not in sim.calls[idx + 1 : next_home]
+    assert hasattr(AxisHomeRoutine, "creep_to_release") is False
+    assert hasattr(SC, "HOME_CREEP_STEP_COUNTS") is False
+    with pytest.raises(TypeError):
+        EdgeReturnRoutine(sim, "A", 58, cycles=2, out_counts=2000, creep_mode="sweep")

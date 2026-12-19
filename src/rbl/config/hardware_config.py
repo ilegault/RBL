@@ -125,10 +125,9 @@ HOME_APPROACH_SPEED_COUNTS_PER_SEC = 900
 # The approach does not decide where zero lands (ADR 0009). The ceiling is high
 # enough to compare approach speeds up to and past NEC's 900 cps with the
 # edge-return test. A faster approach drives deeper past the switch and makes
-# each creep longer, and a creep past HOME_CREEP_MAX_COUNTS fails the pass with
+# each sweep longer, and a sweep past HOME_CREEP_MAX_COUNTS fails the pass with
 # "check the sensor".
 HOME_APPROACH_SPEED_MAX_COUNTS_PER_SEC = 2000
-HOME_CREEP_STEP_COUNTS             = 1    # ADR 0009: single-count step out to read release at rest
 HOME_CREEP_MAX_COUNTS              = 400  # ADR 0009: fail with "check the sensor" if unreleased
 
 # HM homing (ADR 0010, ADR 0012): NEC's procedure — pre-home move if on switch,

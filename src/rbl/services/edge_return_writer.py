@@ -56,7 +56,7 @@ def write_edge_return_csv(
     *,
     out_speed_cps: int | None = None,
     out_counts: int | None = None,
-    creep_mode: str = "step",
+    creep_mode: str = "sweep",
     paired_axis: str = "",
     run_end_reason: str = "",
 ) -> Path:
