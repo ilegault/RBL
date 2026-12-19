@@ -22,6 +22,7 @@ import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from rbl.config import hardware_config as SC
+from rbl.config import slit_calibration
 from rbl.hardware import galil_workers
 from rbl.hardware.galil_driver import GalilController
 from rbl.hardware.galil_workers import (
@@ -1926,7 +1927,8 @@ def test_a_grinding_home_after_a_pre_home_move_stops_within_3000_counts():
     assert 3000 <= sent <= 3400
 
 
-def test_a_grinding_home_from_an_unknown_start_stops_within_18000_counts():
+def test_a_grinding_home_from_an_unknown_start_stops_within_18000_counts(monkeypatch):
+    monkeypatch.setattr(slit_calibration, "TRUE_STROKES", {})
     sim, routine, ok, msg, sent = _counts_sent_by_grinding_home(start_at=2000)
 
     assert ok is False
@@ -1935,6 +1937,26 @@ def test_a_grinding_home_from_an_unknown_start_stops_within_18000_counts():
     assert routine.last_pre_home_moved is False
     assert sim.slits["C"].zeroed_at == []
     assert 18000 <= sent <= 18400
+
+
+def test_a_grinding_home_from_an_unknown_start_stops_at_the_axis_budget(monkeypatch):
+    monkeypatch.setattr(
+        slit_calibration,
+        "TRUE_STROKES",
+        {
+            "C": slit_calibration.TrueStroke(
+                15700 / SC.STEPS_PER_MM["C"], "2026-12-18", (0, 0, 0), (0, 0, 0)
+            )
+        },
+    )
+    sim, routine, ok, msg, sent = _counts_sent_by_grinding_home(start_at=2000)
+
+    assert ok is False
+    assert routine.result is not None
+    assert routine.result.stalled is True
+    assert routine.last_pre_home_moved is False
+    assert sim.slits["C"].zeroed_at == []
+    assert 16700 <= sent <= 17100
 
 
 def test_a_home_that_does_not_stall_is_not_marked_stalled():
