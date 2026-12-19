@@ -1,6 +1,6 @@
 # 208: Retire Step creep - edge-return finds the release edge by sweep only
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -51,19 +51,19 @@ The edge-return test has one way to find the release edge: the sweep. The Step c
 
 ## Acceptance criteria
 
-- [ ] Test `test_edge_return_only_sweeps_to_the_release_edge` in `tests/test_edge_return_routine.py`: `EdgeReturnRoutine(SimGalil(trip_at=-3, release_at=6), "A", 58, cycles=2, out_counts=2000).run()` with the default sim:
+- [x] Test `test_edge_return_only_sweeps_to_the_release_edge` in `tests/test_edge_return_routine.py`: `EdgeReturnRoutine(SimGalil(trip_at=-3, release_at=6), "A", 58, cycles=2, out_counts=2000).run()` with the default sim:
   - returns ok
   - the sim's calls include `sample_home_sweep`
   - no `move_relative` of `("A", 1)` follows any `home` call
   - `hasattr(AxisHomeRoutine, "creep_to_release")` is `False`
   - passing `creep_mode="sweep"` raises `TypeError`
-- [ ] Test `test_edge_return_has_no_creep_choice_and_writes_sweep` in `tests/test_edge_return_tab.py`, with the worker faked as `_fake_worker` does and `paths.HOMING_DIR` at `tmp_path`:
+- [x] Test `test_edge_return_has_no_creep_choice_and_writes_sweep` in `tests/test_edge_return_tab.py`, with the worker faked as `_fake_worker` does and `paths.HOMING_DIR` at `tmp_path`:
   - the tab has no `cbo_edge_creep` attribute
   - a run on B builds its worker without a `creep_mode` keyword
   - the console start line ends `sweep creep`
   - the CSV's `creep_mode` cell is `sweep` on every row
-- [ ] Test `test_a_queue_row_label_has_no_creep_mode` in `tests/test_edge_return_tab.py`: `row_label` of a `TestQueueRow` built without `creep_mode` contains neither `sweep` nor `step`, and still shows the cycles and out counts.
-- [ ] Existing tests still pass, including those rewritten under step 7 (no test: CI's full suite)
+- [x] Test `test_a_queue_row_label_has_no_creep_mode` in `tests/test_edge_return_tab.py`: `row_label` of a `TestQueueRow` built without `creep_mode` contains neither `sweep` nor `step`, and still shows the cycles and out counts.
+- [x] Existing tests still pass, including those rewritten under step 7 (no test: CI's full suite)
 
 **What tests may fake:** the edge-return worker in tab tests (real signal signatures), `paths.HOMING_DIR`. The routine, `SimGalil`, the writer and the CSV on disk are real.
 
@@ -83,3 +83,7 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_e
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-19:** Retired Step creep so the edge-return test finds the release edge by sweep only.
+  - Built: removed `AxisHomeRoutine.creep_to_release`, `HOME_CREEP_STEP_COUNTS`, `cbo_edge_creep`, `_edge_creep_mode`, and `creep_mode` from `EdgeReturnRoutine`, `EdgeReturnWorker`, and `EdgeReturnQueueRow`; kept the `creep_mode` parameter and column on `write_edge_return_csv` with default `"sweep"`, passed `creep_mode="sweep"` from `MotorTab`, and defaulted `SimSlit`/`SimGalil` `sweep_counts_per_sample=1`. Deleted `tests/test_edge_return_tab.py::test_creep_choice_reaches_the_worker_and_the_csv` and rewrote affected tests in place.
+  - Proving tests: `tests/test_edge_return_routine.py::test_edge_return_only_sweeps_to_the_release_edge` (criterion 1), `tests/test_edge_return_tab.py::test_edge_return_has_no_creep_choice_and_writes_sweep` (criterion 2), `tests/test_edge_return_tab.py::test_a_queue_row_label_has_no_creep_mode` (criterion 3), and PR #286 CI full suite (`lint` and `test (3.14)` green, criterion 4).
