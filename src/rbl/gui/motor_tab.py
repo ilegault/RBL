@@ -75,7 +75,7 @@ import dataclasses
 from collections.abc import Sequence
 from datetime import datetime
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -97,6 +97,7 @@ from rbl.config import slit_settings_store
 from rbl.gui import theme
 from rbl.gui.widgets.command_console import HistoryLineEdit, LogPane
 from rbl.gui.widgets.inputs import NoScrollComboBox, QuietDoubleSpinBox, unit_row
+from rbl.gui.widgets.rest_bar import rest_bar_style
 from rbl.hardware.edge_return import analyse_edge_returns, summary_line
 from rbl.hardware.estimated_drift import DriftEstimate
 from rbl.hardware.galil_driver import GalilController, GalilError
@@ -220,6 +221,7 @@ class AxisControls(QGroupBox):
         # cleared on Galil connect and emergency stop (not by limit trips or
         # Motor Off, where the controller/stepper holds its position).
         self._external_status: str | None = None
+        self._controls_unlocked = False
 
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(2)
@@ -353,6 +355,12 @@ class AxisControls(QGroupBox):
 
         main_layout.addLayout(home_row)
 
+        self._rest_buttons = (self.btn_move, self.btn_jog_neg, self.btn_jog_pos)
+        self._rest_base_styles = {btn: btn.styleSheet() for btn in self._rest_buttons}
+        self._rest_timer = QTimer(self)
+        self._rest_timer.setInterval(50)
+        self._rest_timer.timeout.connect(self._on_rest_tick)
+
         self.set_enabled(False)
 
     # ---- Unit helpers -------------------------------------------------------
@@ -443,11 +451,30 @@ class AxisControls(QGroupBox):
     # ---- Enable state -------------------------------------------------------
 
     def set_enabled(self, on: bool):
-        for w in (self.btn_jog_neg, self.btn_jog_pos, self.btn_stop,
-                  self.btn_move, self.btn_zero, self.spn_target,
+        self._controls_unlocked = bool(on)
+        for w in (self.btn_stop, self.btn_zero, self.spn_target,
                   self.spn_speed, self.btn_enable_axis,
                   self.btn_disable_axis, self.btn_home):
             w.setEnabled(on)
+        self._apply_rest()
+
+    def _on_rest_tick(self):
+        self._apply_rest()
+
+    def _apply_rest(self):
+        fraction = self.beamline.rest_fraction(self.axis)
+        rested = fraction >= 1.0
+        for btn in self._rest_buttons:
+            btn.setEnabled(self._controls_unlocked and rested)
+            base = self._rest_base_styles[btn]
+            style = base if rested else base + rest_bar_style(fraction)
+            if btn.styleSheet() != style:
+                btn.setStyleSheet(style)
+        if rested:
+            if self._rest_timer.isActive():
+                self._rest_timer.stop()
+        elif not self._rest_timer.isActive():
+            self._rest_timer.start()
 
     # ---- GUI -> Galil action handlers ----------------------------------------
 
@@ -605,10 +632,11 @@ class AxisControls(QGroupBox):
         Cancel, and locking the operator out of their own way to stop it is
         the opposite of safe. Stop stays live for the same reason.
         """
-        for w in (self.btn_jog_neg, self.btn_jog_pos, self.btn_move,
-                  self.btn_zero, self.spn_target, self.spn_speed,
+        self._controls_unlocked = bool(on)
+        for w in (self.btn_zero, self.spn_target, self.spn_speed,
                   self.btn_enable_axis, self.btn_disable_axis):
             w.setEnabled(on)
+        self._apply_rest()
 
     def _start_homing(self):
         """Start (or cancel) this axis's homing run."""
@@ -760,6 +788,8 @@ class AxisControls(QGroupBox):
                 self.lbl_drift.setStyleSheet(
                     theme.status_label(theme.NEUTRAL, bold=False)
                 )
+
+        self._apply_rest()
 
     def update_soft_limits(self, fl_counts: int, bl_counts: int):
         current = self.lbl_info.text()
