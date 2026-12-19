@@ -1,6 +1,6 @@
 # 206: Beamline refuses operator Move and Jog during the rest pause
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -42,27 +42,27 @@ After an axis comes to rest, an operator Move or Jog on that axis is refused for
 
 ## Acceptance criteria
 
-- [ ] Test `test_an_axis_that_just_stopped_is_resting_for_the_pause` in `tests/test_rest_tracker.py` (new; fake clock, a list-backed callable):
+- [x] Test `test_an_axis_that_just_stopped_is_resting_for_the_pause` in `tests/test_rest_tracker.py` (new; fake clock, a list-backed callable):
   - the axis is observed moving at t=0 and at rest at t=1.0
   - at t=1.0: `remaining_s` is 2.0 and `fraction` is 0.0
   - at t=2.0: 1.0 and 0.5
   - at t=3.0: 0.0 and 1.0
   - a second axis observed only at rest has `remaining_s` 0.0 throughout
-- [ ] Test `test_an_axis_seen_at_rest_on_connect_is_not_resting` in `tests/test_rest_tracker.py`:
+- [x] Test `test_an_axis_seen_at_rest_on_connect_is_not_resting` in `tests/test_rest_tracker.py`:
   - an axis whose first observation is at rest has `remaining_s` 0.0 and `fraction` 1.0
   - an axis in a pause reads 0.0 / 1.0 straight after `forget()`
-- [ ] Test `test_a_move_finished_between_polls_still_starts_the_pause` in `tests/test_rest_tracker.py`: two observations at rest, with `pos` 0 then 500 and never moving, put the axis in a pause of 2.0 s from the second observation.
-- [ ] Test `test_a_move_during_the_rest_pause_is_refused_and_logged` in `tests/test_beamline.py`. Setup: a real `Beamline`, `galil = MagicMock(connected=True)` with `get_position` returning 0, and `beamline._rest = RestTracker(SC.REST_PAUSE_S, clock)`. A poll shows axis A moving, then a poll at t=1.0 shows it at rest. Then:
+- [x] Test `test_a_move_finished_between_polls_still_starts_the_pause` in `tests/test_rest_tracker.py`: two observations at rest, with `pos` 0 then 500 and never moving, put the axis in a pause of 2.0 s from the second observation.
+- [x] Test `test_a_move_during_the_rest_pause_is_refused_and_logged` in `tests/test_beamline.py`. Setup: a real `Beamline`, `galil = MagicMock(connected=True)` with `get_position` returning 0, and `beamline._rest = RestTracker(SC.REST_PAUSE_S, clock)`. A poll shows axis A moving, then a poll at t=1.0 shows it at rest. Then:
   - `move_slit("X+", 1.0)` returns `False`, and `galil.move_absolute_at` is not called
   - a `motor_logged` line contains `resting 2.0 s after its last move — refused`
   - `command_failed` was emitted with `"motors"`
   - `emergency_stop()` during the pause calls `galil.abort` once
   - with the clock at 3.0, `move_axis_counts("A", 100)` returns `True` and `galil.move_absolute_at` is called once
-- [ ] Test `test_a_jog_during_the_rest_pause_is_refused_and_sends_nothing` in `tests/test_beamline.py`, same setup:
+- [x] Test `test_a_jog_during_the_rest_pause_is_refused_and_sends_nothing` in `tests/test_beamline.py`, same setup:
   - during the pause, `jog_axis("A", +1)` returns `False` and `galil.jog_start` is not called
   - with the clock at 3.0, `jog_axis("A", +1)` returns `True` and `galil.jog_start` is called with `("A", 1800)`
   - `jog_axis("A", -1)` calls it with `("A", -1800)`
-- [ ] Existing tests still pass, including those rewritten under step 8 (no test: CI's full suite)
+- [x] Existing tests still pass, including those rewritten under step 8 (no test: CI's full suite)
 
 **What tests may fake:** the Galil (`MagicMock`), the clock. `Beamline`, `RestTracker` and `ingest_motor_poll` are real.
 
@@ -83,3 +83,18 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_r
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-19 — Implemented (PR #285)
+
+**Built:**
+- `src/rbl/hardware/rest_tracker.py`: pure `RestTracker` with injected clock and no Qt (`observe`, `remaining_s`, `fraction`, `forget`).
+- `src/rbl/state/motor_control.py`: instantiated `self._rest = RestTracker(SC.REST_PAUSE_S, time.monotonic)` in `_init_motors`, fed `observe` in `ingest_motor_poll` and `forget` in `motors_disconnected`, added `rest_refusal`, `rest_fraction`, `_refuse_while_resting`, and `jog_axis`, and enforced the rest refusal in `move_axis_counts` and `jog_axis`.
+- `src/rbl/gui/motor_tab.py`: routed non-zeroed `AxisControls._jog` through `self.beamline.jog_axis(self.axis, direction)`.
+
+**Proving tests:**
+- `tests/test_rest_tracker.py::test_an_axis_that_just_stopped_is_resting_for_the_pause`
+- `tests/test_rest_tracker.py::test_an_axis_seen_at_rest_on_connect_is_not_resting`
+- `tests/test_rest_tracker.py::test_a_move_finished_between_polls_still_starts_the_pause`
+- `tests/test_beamline.py::TestMoveSlit::test_a_move_during_the_rest_pause_is_refused_and_logged`
+- `tests/test_beamline.py::TestMoveSlit::test_a_jog_during_the_rest_pause_is_refused_and_sends_nothing`
+- Existing tests passed unchanged locally (280 passed in gate subset) and in CI (`lint` + `test (3.14)` green on PR #285).

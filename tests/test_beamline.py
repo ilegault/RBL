@@ -669,6 +669,67 @@ class TestMoveSlit:
         assert beamline.is_zeroed("A") is False
         assert beamline.is_zeroed("C") is False
 
+    def _poll(self, pos: int, moving: bool) -> dict:
+        sw = {"forward_switch": False, "reverse_switch": False, "home_switch": False}
+        return {"A": {"pos": pos, "moving": moving, "switches": sw, "enabled": True}}
+
+    def test_a_move_during_the_rest_pause_is_refused_and_logged(self, beamline):
+        from unittest.mock import MagicMock
+
+        from rbl.hardware.rest_tracker import RestTracker
+
+        now = [0.0]
+        galil = MagicMock(connected=True)
+        galil.get_position.return_value = 0
+        beamline.galil = galil
+        beamline._rest = RestTracker(SC.REST_PAUSE_S, lambda: now[0])
+
+        logged: list[str] = []
+        failures: list[tuple[str, str]] = []
+        beamline.motor_logged.connect(logged.append)
+        beamline.command_failed.connect(lambda sub, msg: failures.append((sub, msg)))
+
+        beamline.ingest_motor_poll(self._poll(pos=0, moving=True))
+        now[0] = 1.0
+        beamline.ingest_motor_poll(self._poll(pos=100, moving=False))
+
+        assert beamline.move_slit("X+", 1.0) is False
+        galil.move_absolute_at.assert_not_called()
+        assert any("resting 2.0 s after its last move \u2014 refused" in line for line in logged)
+        assert failures and failures[0][0] == "motors"
+
+        beamline.emergency_stop()
+        galil.abort.assert_called_once()
+
+        now[0] = 3.0
+        assert beamline.move_axis_counts("A", 100) is True
+        galil.move_absolute_at.assert_called_once()
+
+    def test_a_jog_during_the_rest_pause_is_refused_and_sends_nothing(self, beamline):
+        from unittest.mock import MagicMock
+
+        from rbl.hardware.rest_tracker import RestTracker
+
+        now = [0.0]
+        galil = MagicMock(connected=True)
+        galil.get_position.return_value = 0
+        beamline.galil = galil
+        beamline._rest = RestTracker(SC.REST_PAUSE_S, lambda: now[0])
+
+        beamline.ingest_motor_poll(self._poll(pos=0, moving=True))
+        now[0] = 1.0
+        beamline.ingest_motor_poll(self._poll(pos=100, moving=False))
+
+        assert beamline.jog_axis("A", +1) is False
+        galil.jog_start.assert_not_called()
+
+        now[0] = 3.0
+        assert beamline.jog_axis("A", +1) is True
+        galil.jog_start.assert_called_with("A", 1800)
+
+        assert beamline.jog_axis("A", -1) is True
+        galil.jog_start.assert_called_with("A", -1800)
+
 
 class TestSnapshotsCarryWhatTheTabsNeed:
     """The tabs stopped converting; these fields are why they can.

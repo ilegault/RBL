@@ -87,8 +87,7 @@ SLIT_SPEED_MIN_COUNTS_PER_SEC  = 2
 DEFAULT_ACCEL_COUNTS_PER_SEC2  = 25600
 
 # --- Automatic homing: the seek phase ----------------------------------------
-# NEC's homing speed (SP 900, 2HA075520 spec e-mail). The seek, every homing
-# back-off, and the switch map's back-off and run-in use it; slow continuous
+# NEC's homing speed (SP 900, 2HA075520 spec e-mail). Slow continuous
 # motion loses steps on these slits (bench, 2026-11-19), so nothing automatic
 # runs slower than this.
 HOME_SEEK_SPEED_COUNTS_PER_SEC = 900
@@ -103,12 +102,6 @@ HOME_SEEK_TIMEOUT_S = 180.0
 # poll used to give up on the first, which disconnected the Galil and cancelled
 # the homing run. Three in a row (about 0.6 s at 5 Hz) is a real fault.
 GALIL_POLL_MAX_CONSECUTIVE_ERRORS = 3
-
-# Start-of-home back-out: used by AxisHomeRoutine.back_out_of_home for the
-# switch map (and the edge-return test until ticket 178). An axis left on its
-# home switch or reverse limit backs out (+counts) before seeking in. 1000 counts ≈ 1.6 mm.
-HOME_START_BACKOFF_COUNTS = 1000
-HOME_START_BACKOFF_TRIES = 3
 
 # Edge-return repeatability test: move out away from home, run one HM pass back
 # to the switch, read _RP without redefining zero, and repeat. 2000 counts ≈ 3.2 mm.
@@ -162,19 +155,6 @@ STROKE_TEST_DEFAULT_CYCLES = 10
 # amber above 0.1 mm until the operator changes the threshold on screen.
 AUTO_HOME_PAIRED_DEFAULT = True
 REHOME_THRESHOLD_MM_DEFAULT = 0.1
-
-# Switch map measurement (ADR 0009): step slowly in through the home switch and
-# reverse limit one count at a time, then back out, reading all switches at rest.
-SWITCH_MAP_STEP_COUNTS = 1                # single-count step for switch-edge resolution
-# Each step is one count, so the speed does not set the accuracy; it is NEC's
-# homing speed so no automatic motion is set in the slow range where steps are lost.
-SWITCH_MAP_STEP_SPEED_COUNTS_PER_SEC = 900
-SWITCH_MAP_BACKOFF_COUNTS = 300           # back-off from initial switch trip before stepping in
-# Less than the 0.2 mm (~126 counts) from home to beam centre, so the map
-# cannot reach an opposing jaw parked at home if no reverse limit trips first.
-SWITCH_MAP_MAX_PAST_FIRST_TRIP_COUNTS = 100
-SWITCH_MAP_CLEAR_MARGIN_COUNTS = 50       # extra outward steps after both switches clear
-SWITCH_MAP_MAX_OUT_COUNTS = 400           # fail with "check the sensor" if switches stay tripped
 
 # --- Amplifier / motor configuration (2HA075520 amplifier) -------------------
 MOTOR_TYPE      = -2.5  # MT: step motor, active-high step pulse
