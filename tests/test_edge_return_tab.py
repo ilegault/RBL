@@ -4,6 +4,7 @@ The worker is faked (it is hardware-bound); Beamline, MotorTab, the analysis
 and the CSV writer are real.
 """
 import csv
+import inspect
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -34,11 +35,10 @@ def _fake_worker(results):
     class Fake:
         def __init__(
             self, galil, axis, speed, cycles, out_counts,
-            parent=None, out_speed=None, creep_mode="step",
+            parent=None, out_speed=None,
         ):
             self.axis, self.speed, self.out_speed = axis, speed, out_speed
             self.cycles, self.out_counts = cycles, out_counts
-            self.creep_mode = creep_mode
             self.index = len(made)
             made.append(self)
             self.callbacks = []
@@ -226,17 +226,25 @@ def test_out_speed_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_p
     assert [r["run_end_reason"] for r in rows2] == [msg, msg]
 
 
-def test_creep_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_path):
-    fake, made = _fake_worker([
-        (True, "ok", _readings(1000, 1001)),
-        (True, "ok", _readings(1000, 1001)),
-    ])
-    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
-    _choose_axis(tab, "B")
+def test_edge_return_has_no_creep_choice_and_writes_sweep(tab, monkeypatch, tmp_path):
+    from rbl.hardware.galil_workers import EdgeReturnWorker
 
-    assert tab.cbo_edge_creep.currentIndex() == 0
+    assert not hasattr(tab, "cbo_edge_creep")
+    assert "creep_mode" not in inspect.signature(EdgeReturnWorker.__init__).parameters
+
+    fake, made = _fake_worker([(True, "ok", _readings(1000, 1001))])
+    init_kwargs = []
+
+    def recording_fake(*args, **kwargs):
+        init_kwargs.append(kwargs)
+        return fake(*args, **kwargs)
+
+    monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", recording_fake)
+    _choose_axis(tab, "B")
     tab.btn_edge_run.click()
-    assert made[0].creep_mode == "sweep"
+
+    assert len(made) == 1
+    assert "creep_mode" not in init_kwargs[0]
     start_lines = [
         line for line in _console(tab).splitlines()
         if "# Edge-return test on B" in line
@@ -248,18 +256,22 @@ def test_creep_choice_reaches_the_worker_and_the_csv(tab, monkeypatch, tmp_path)
         rows = list(csv.DictReader(f))
     assert [r["creep_mode"] for r in rows] == ["sweep", "sweep"]
 
-    tab.cbo_edge_creep.setCurrentIndex(1)
-    tab.btn_edge_run.click()
-    assert made[1].creep_mode == "step"
-    start_lines2 = [
-        line for line in _console(tab).splitlines()
-        if "# Edge-return test on B" in line
-    ]
-    assert start_lines2[-1].endswith("step creep")
-    new_csv = sorted(tmp_path.glob("edge_return_B_*.csv"))[-1]
-    with open(new_csv, newline="", encoding="utf-8") as f:
-        rows2 = list(csv.DictReader(f))
-    assert [r["creep_mode"] for r in rows2] == ["step", "step"]
+
+def test_a_queue_row_label_has_no_creep_mode():
+    from rbl.services.edge_return_queue import EdgeReturnQueueRow, row_label
+
+    row = EdgeReturnQueueRow(
+        axes="B",
+        approach_speed=58,
+        out_speed=1800,
+        cycles=10,
+        out_counts=2000,
+    )
+    label = row_label(row)
+    assert "sweep" not in label
+    assert "step" not in label
+    assert "10 cycles" in label
+    assert "2000 cts" in label
 
 
 def test_queue_runs_rows_in_order_with_their_own_settings(tab, monkeypatch, tmp_path):
@@ -272,29 +284,26 @@ def test_queue_runs_rows_in_order_with_their_own_settings(tab, monkeypatch, tmp_
     ])
     monkeypatch.setattr("rbl.gui.motor_tab.EdgeReturnWorker", fake)
 
-    # Row 1: A, 58 cps, out 1800, sweep, 4 cycles, 1500 counts
+    # Row 1: A, 58 cps, out 1800, 4 cycles, 1500 counts
     _choose_axis(tab, "A")
     tab.spn_approach_speed.setValue(58)
     tab.cbo_edge_out_speed.setCurrentIndex(0)
-    tab.cbo_edge_creep.setCurrentIndex(0)
     tab.spn_edge_cycles.setValue(4)
     tab.spn_edge_out.setValue(1500)
     tab.btn_edge_queue_add.click()
 
-    # Row 2: B, 500 cps, out at approach (None), step, 6 cycles, 2000 counts
+    # Row 2: B, 500 cps, out at approach (None), 6 cycles, 2000 counts
     _choose_axis(tab, "B")
     tab.spn_approach_speed.setValue(500)
     tab.cbo_edge_out_speed.setCurrentIndex(1)
-    tab.cbo_edge_creep.setCurrentIndex(1)
     tab.spn_edge_cycles.setValue(6)
     tab.spn_edge_out.setValue(2000)
     tab.btn_edge_queue_add.click()
 
-    # Row 3: C, 900 cps, out 1800, sweep, 8 cycles, 2500 counts
+    # Row 3: C, 900 cps, out 1800, 8 cycles, 2500 counts
     _choose_axis(tab, "C")
     tab.spn_approach_speed.setValue(900)
     tab.cbo_edge_out_speed.setCurrentIndex(0)
-    tab.cbo_edge_creep.setCurrentIndex(0)
     tab.spn_edge_cycles.setValue(8)
     tab.spn_edge_out.setValue(2500)
     tab.btn_edge_queue_add.click()
@@ -302,23 +311,23 @@ def test_queue_runs_rows_in_order_with_their_own_settings(tab, monkeypatch, tmp_
     expected_labels = [row_label(r) for r in tab.edge_queue]
     tab.btn_edge_queue_run.click()
 
-    assert [(w.axis, w.speed, w.out_speed, w.creep_mode, w.cycles, w.out_counts) for w in made] == [
-        ("A", 58, 1800, "sweep", 4, 1500),
-        ("B", 500, None, "step", 6, 2000),
-        ("C", 900, 1800, "sweep", 8, 2500),
+    assert [(w.axis, w.speed, w.out_speed, w.cycles, w.out_counts) for w in made] == [
+        ("A", 58, 1800, 4, 1500),
+        ("B", 500, None, 6, 2000),
+        ("C", 900, 1800, 8, 2500),
     ]
 
-    for axis, expected_out, expected_creep in [
-        ("A", "1800", "sweep"),
-        ("B", "500", "step"),
-        ("C", "1800", "sweep"),
+    for axis, expected_out in [
+        ("A", "1800"),
+        ("B", "500"),
+        ("C", "1800"),
     ]:
         files = sorted(tmp_path.glob(f"edge_return_{axis}_*.csv"))
         assert len(files) == 1
         with open(files[0], newline="", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
         assert [r["out_speed_cps"] for r in rows] == [expected_out, expected_out]
-        assert [r["creep_mode"] for r in rows] == [expected_creep, expected_creep]
+        assert [r["creep_mode"] for r in rows] == ["sweep", "sweep"]
 
     console_text = _console(tab)
     lines = console_text.splitlines()
@@ -388,7 +397,7 @@ def test_cancel_stops_the_queue_after_the_current_run(tab, monkeypatch):
     class DeferredFake:
         def __init__(
             self, galil, axis, speed, cycles, out_counts,
-            parent=None, out_speed=None, creep_mode="step",
+            parent=None, out_speed=None,
         ):
             self.axis = axis
             self.callbacks = []
@@ -450,13 +459,12 @@ def _deferred_fake_worker():
     class DeferredFake:
         def __init__(
             self, galil, axis, speed, cycles, out_counts,
-            parent=None, out_speed=None, creep_mode="step",
+            parent=None, out_speed=None,
         ):
             self.galil = galil
             self.axis = axis
             self.speed = speed
             self.out_speed = out_speed
-            self.creep_mode = creep_mode
             self.cycles = cycles
             self.out_counts = out_counts
             self.callbacks = []
@@ -509,7 +517,6 @@ def test_a_paired_run_starts_both_axes_with_the_same_settings(tab, monkeypatch):
     tab.cbo_edge_axis.setCurrentIndex(idx)
     tab.spn_approach_speed.setValue(58)
     tab.cbo_edge_out_speed.setCurrentIndex(0)
-    tab.cbo_edge_creep.setCurrentIndex(0)
     tab.spn_edge_cycles.setValue(4)
     tab.spn_edge_out.setValue(1500)
 
@@ -520,7 +527,7 @@ def test_a_paired_run_starts_both_axes_with_the_same_settings(tab, monkeypatch):
     assert all(w.started for w in made)
     assert made[0].speed == made[1].speed == 58
     assert made[0].out_speed == made[1].out_speed == 1800
-    assert made[0].creep_mode == made[1].creep_mode == "sweep"
+    assert not hasattr(tab, "cbo_edge_creep")
     assert made[0].cycles == made[1].cycles == 4
     assert made[0].out_counts == made[1].out_counts == 1500
     assert not tab.axes["A"].btn_move.isEnabled()

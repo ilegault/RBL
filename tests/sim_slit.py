@@ -39,7 +39,7 @@ class SimSlit:
         slip_on_jog: dict[int, int] | None = None,
         slip_on_home: dict[int, int] | None = None,
         pulse_lag_calls: int = 0,
-        sweep_counts_per_sample: int = 0,
+        sweep_counts_per_sample: int = 1,
         forward_trip_at: int | None = None,
         forward_release_at: int | None = None,
         decel_counts_per_sec2: int | None = None,
@@ -74,6 +74,7 @@ class SimSlit:
         self.pending_delta = 0
         self._lag_remaining = 0
         self._sweep_remaining = 0
+        self._pending_sweep_slip = 0
 
         self.home_tripped = self.phys <= self.trip_at
         self.reverse_tripped = self.phys <= self.reverse_trip_at
@@ -189,6 +190,9 @@ class SimGalil:
                     rem = s._sweep_remaining
                     s._sweep_remaining = 0
                     s._apply_delta(rem)
+                    if s._pending_sweep_slip:
+                        s.offset += s._pending_sweep_slip
+                        s._pending_sweep_slip = 0
         for s in self.slits.values():
             if s.pending_delta:
                 if s._lag_remaining > 0:
@@ -302,12 +306,14 @@ class SimGalil:
             if delta_counts == 0:
                 s.stop_code = 1
                 return
-        if delta_counts > 0 and s.sweep_counts_per_sample > 0:
-            s._sweep_remaining = delta_counts
-            return
         if s.pulse_lag_calls > 0:
             s.pending_delta = delta_counts
             s._lag_remaining = s.pulse_lag_calls
+            return
+        if delta_counts > 0 and s.sweep_counts_per_sample > 0:
+            s._sweep_remaining = delta_counts
+            if s._move_count in s.slip_on_move:
+                s._pending_sweep_slip = s.slip_on_move[s._move_count]
             return
         s._apply_delta(delta_counts)
         if s._move_count in s.slip_on_move:

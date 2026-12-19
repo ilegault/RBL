@@ -13,7 +13,6 @@ def test_axes_to_run_leaves_out_failed_axes():
         axes="B",
         approach_speed=58,
         out_speed=1800,
-        creep_mode="sweep",
         cycles=10,
         out_counts=2000,
     )
@@ -24,7 +23,6 @@ def test_axes_to_run_leaves_out_failed_axes():
         axes="AC",
         approach_speed=58,
         out_speed=1800,
-        creep_mode="sweep",
         cycles=10,
         out_counts=2000,
     )
@@ -32,13 +30,12 @@ def test_axes_to_run_leaves_out_failed_axes():
 
     assert (
         row_label(row_b)
-        == "B — X- · 58 cps · out 1800 cps · sweep · 10 cycles · 2000 cts"
+        == "B — X- · 58 cps · out 1800 cps · 10 cycles · 2000 cts"
     )
     row_approach = EdgeReturnQueueRow(
         axes="B",
         approach_speed=58,
         out_speed=None,
-        creep_mode="sweep",
         cycles=10,
         out_counts=2000,
     )
