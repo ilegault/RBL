@@ -507,8 +507,7 @@ class AxisControls(QGroupBox):
             speed = speed_cps * (1 if direction > 0 else -1)
             prefix = "," * "ABCD".index(self.axis)
             self.log(f"> JG {prefix}{speed} ; BG {self.axis}")
-            self.beamline.note_motion_started(self.axis, speed_cps)
-            g.jog_start(self.axis, speed)
+            self.beamline.jog_axis(self.axis, direction)
         except (GalilError, ConnectionError) as e:
             self.log(f"! {e}")
 
