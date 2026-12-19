@@ -64,12 +64,26 @@ start, reconnect, E-stop, stall), when a motion runs at a speed other than
 the default 1800 cps or lacks a slip rate in config, or when `ingest_motor_poll`
 observes a position change with no motion started via `note_motion_started`
 (such as a home, an edge-return or stroke run, or a manual console command).
+
+REST PAUSE (ADR 0013)
+---------------------
+After an axis comes to rest, operator moves (`move_axis_counts`, which
+`move_slit` and zeroed Jog − go through) and operator jogs (`jog_axis`) are
+refused for `SC.REST_PAUSE_S` (2.0 s) via `RestTracker`. Stop and Emergency Stop
+never wait.
 """
+import time
+from typing import TYPE_CHECKING
+
 from rbl.config import hardware_config as SC
 from rbl.config import slit_calibration
 from rbl.hardware.estimated_drift import DriftEstimate, EstimatedDrift, format_travel
 from rbl.hardware.galil_driver import GalilController
+from rbl.hardware.rest_tracker import RestTracker
 from rbl.state.snapshots import AxisSnapshot, MotorState
+
+if TYPE_CHECKING:
+    from PySide6.QtCore import SignalInstance
 
 
 class MotorControlMixin:
@@ -78,6 +92,9 @@ class MotorControlMixin:
     Mixed into Beamline. Requires the host class to declare: motors_changed,
     motor_logged, slit_target_changed, command_failed.
     """
+
+    if TYPE_CHECKING:
+        command_failed: SignalInstance
 
     def _init_motors(self):
         self.galil = GalilController()
@@ -106,6 +123,7 @@ class MotorControlMixin:
             a: None for a in SC.AXIS_LETTERS
         }
         self._rehome_threshold_mm: float = SC.REHOME_THRESHOLD_MM_DEFAULT
+        self._rest = RestTracker(SC.REST_PAUSE_S, time.monotonic)
 
     def mark_zeroed(self, axis_letter: str) -> None:
         self._zeroed_axes.add(axis_letter)
@@ -201,16 +219,59 @@ class MotorControlMixin:
         self.command_failed.emit("motors", msg)
         return True
 
+    def rest_refusal(self, axis_letter: str) -> str | None:
+        """Refusal message while ``axis_letter`` is in its rest pause, else None."""
+        remaining = self._rest.remaining_s(axis_letter)
+        if remaining > 0.0:
+            return (
+                f"{SC.AXIS_NAMES[axis_letter]}: resting {remaining:.1f} s "
+                f"after its last move \u2014 refused"
+            )
+        return None
+
+    def rest_fraction(self, axis_letter: str) -> float:
+        """Progress through ``axis_letter``'s rest pause: 0.0 just stopped, 1.0 rested."""
+        return self._rest.fraction(axis_letter)
+
+    def _refuse_while_resting(self, axis_letter: str) -> bool:
+        msg = self.rest_refusal(axis_letter)
+        if msg is None:
+            return False
+        self.log_motor("! " + msg)
+        self.command_failed.emit("motors", msg)
+        return True
+
     def move_axis_counts(self, axis_letter: str, counts: int) -> bool:
         """Send one absolute move at the axis's slit speed. Driver exceptions
         propagate: callers handle them. Returns False, without touching the
-        driver, when the move is below the floor of a zeroed axis."""
+        driver, when the move is below the floor of a zeroed axis or while the
+        axis is in its post-move rest pause."""
         if self._refuse_below_floor(axis_letter, counts):
+            return False
+        if self._refuse_while_resting(axis_letter):
             return False
         speed = self.slit_speed_cps(axis_letter)
         self.note_motion_started(axis_letter, speed)
         try:
             self.galil.move_absolute_at(axis_letter, counts, speed)
+        except Exception:
+            self._pending_motion[axis_letter] = None
+            raise
+        return True
+
+    def jog_axis(self, axis_letter: str, direction: int) -> bool:
+        """Start an operator jog at slit speed unless resting.
+
+        Driver exceptions propagate, as in ``move_axis_counts``.
+        """
+        if self._refuse_while_resting(axis_letter):
+            return False
+        speed_cps = self.slit_speed_cps(axis_letter)
+        self.note_motion_started(axis_letter, speed_cps)
+        try:
+            self.galil.jog_start(
+                axis_letter, speed_cps if direction > 0 else -speed_cps
+            )
         except Exception:
             self._pending_motion[axis_letter] = None
             raise
@@ -226,6 +287,7 @@ class MotorControlMixin:
         for axis_letter, st in snapshot.items():
             pos = int(st["pos"])
             moving = bool(st["moving"])
+            self._rest.observe(axis_letter, moving, pos)
             pending = self._pending_motion[axis_letter]
             if pending is not None:
                 start_pos, speed_cps, seen_moving = pending
@@ -260,6 +322,7 @@ class MotorControlMixin:
 
     def motors_disconnected(self):
         self._slit_edges_mm = {}
+        self._rest.forget()
         for axis_letter in SC.AXIS_LETTERS:
             self._pending_motion[axis_letter] = None
             self._drift_baseline[axis_letter] = None
