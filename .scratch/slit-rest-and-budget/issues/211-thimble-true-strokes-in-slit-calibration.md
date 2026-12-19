@@ -1,6 +1,6 @@
 # 211: Thimble true strokes in slit_calibration
 
-**Status:** ready-for-agent
+**Status:** done
 
 **Runner:** any
 
@@ -39,14 +39,14 @@ The developer read each axis's true stroke on the thimble on 2026-12-18. The dia
 
 ## Acceptance criteria
 
-- [ ] Test `test_true_strokes_hold_the_12_18_thimble_readings` in `tests/test_slit_calibration.py` (new):
+- [x] Test `test_true_strokes_hold_the_12_18_thimble_readings` in `tests/test_slit_calibration.py` (new):
   - `set(TRUE_STROKES)` is `{"A", "B", "C", "D"}`
   - every `date` is `"2026-12-18"`
   - `round(TRUE_STROKES[a].mm * SC.STEPS_PER_MM[a])` is 16201, 16271, 15700, 16489 for A, B, C, D
   - `TRUE_STROKES["B"].forward_readings_in == (0.0044, 0.0044, 0.0146)`
   - `SLIP_RATES == {}`
   - assigning to a `TrueStroke`'s `mm` or a `SlipRate`'s `rate` raises `FrozenInstanceError`
-- [ ] Existing tests still pass. `tests/test_slip_rate.py` passes its own `true_strokes=`, so it is unaffected. (no test: CI's full suite)
+- [x] Existing tests still pass. `tests/test_slip_rate.py` passes its own `true_strokes=`, so it is unaffected. (no test: CI's full suite)
 
 **What tests may fake:** nothing. The config module is read as shipped.
 
@@ -67,3 +67,8 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_s
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+- **2026-12-19:** Built in PR #283.
+  - Populated `rbl.config.slit_calibration.TRUE_STROKES` with the 2026-12-18 micrometer thimble measurements for axes `"A"`, `"B"`, `"C"`, `"D"` (with stroke count comments and the notes on A's 122-count approach slip and B's third forward reading), updated `TrueStroke` and module docstrings, and kept `SLIP_RATES` empty.
+  - Removed `tests/test_estimated_drift.py::test_slit_calibration_tables_start_empty` (per `Deletes tests:`) and moved its frozen-instance assertions into `tests/test_slit_calibration.py::test_true_strokes_hold_the_12_18_thimble_readings`.
+  - Proving tests: `tests/test_slit_calibration.py::test_true_strokes_hold_the_12_18_thimble_readings` proves all `TRUE_STROKES`/`SLIP_RATES`/immutability assertions; CI (`lint` and `test (3.14)` full suite on PR #283, run 50514426743 after rerunning the known intermittent `tests/test_faraday_cup_tab.py` worker crash) proves existing tests still pass.
