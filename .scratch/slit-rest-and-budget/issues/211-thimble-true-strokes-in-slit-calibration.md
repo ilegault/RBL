@@ -1,6 +1,6 @@
 # 211: Thimble true strokes in slit_calibration
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
