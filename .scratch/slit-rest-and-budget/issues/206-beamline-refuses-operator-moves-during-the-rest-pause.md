@@ -1,6 +1,6 @@
 # 206: Beamline refuses operator Move and Jog during the rest pause
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
