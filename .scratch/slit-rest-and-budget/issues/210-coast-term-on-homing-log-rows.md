@@ -1,6 +1,6 @@
 # 210: The homing log records the limit-stop coast
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -30,16 +30,16 @@ A limit stop brakes at `SD`, so the axis coasts speed^2 / (2 x SD) counts past w
 
 ## Acceptance criteria
 
-- [ ] Test `test_limit_coast_is_v_squared_over_twice_sd` in `tests/test_limit_stop.py` (new):
+- [x] Test `test_limit_coast_is_v_squared_over_twice_sd` in `tests/test_limit_stop.py` (new):
   - `limit_coast_counts(1800, 256000)` is exactly `6.328125`
   - `limit_coast_counts(900, 256000)` is exactly `1.58203125`
   - `limit_coast_counts(900, 0)` raises `ValueError`
-- [ ] Test `test_homing_log_rows_record_the_limit_coast` in `tests/test_homing_log_writer.py` (temp directory): one appended row gives a header ending `["rest_pause_s", "limit_decel_counts_per_sec2", "limit_coast_counts"]` and a row ending `["2.0", "256000", "1.6"]`.
-- [ ] Test `test_an_old_header_gains_the_coast_column_with_empty_cells` in `tests/test_homing_log_writer.py`. A log written with the first ten columns and one row, followed by one new append, gives:
+- [x] Test `test_homing_log_rows_record_the_limit_coast` in `tests/test_homing_log_writer.py` (temp directory): one appended row gives a header ending `["rest_pause_s", "limit_decel_counts_per_sec2", "limit_coast_counts"]` and a row ending `["2.0", "256000", "1.6"]`.
+- [x] Test `test_an_old_header_gains_the_coast_column_with_empty_cells` in `tests/test_homing_log_writer.py`. A log written with the first ten columns and one row, followed by one new append, gives:
   - the full new header
   - the old row's `limit_coast_counts` as `""` and its `limit_decel_counts_per_sec2` still `"256000"`
   - the new row's `limit_coast_counts` as `"1.6"`
-- [ ] Existing tests still pass (no test: CI's full suite)
+- [x] Existing tests still pass (no test: CI's full suite)
 
 **What tests may fake:** nothing beyond the temp directory. The writer, the CSV on disk and `limit_coast_counts` are real.
 
@@ -59,3 +59,15 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_l
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-19 — Implemented (PR #284)
+
+- **Built:**
+  - `src/rbl/hardware/limit_stop.py`: pure `limit_coast_counts(speed_cps, decel_counts_per_sec2) -> float` returning `speed_cps ** 2 / (2 * decel_counts_per_sec2)` and raising `ValueError` when `decel_counts_per_sec2 <= 0` (no Qt imports).
+  - `src/rbl/services/homing_log_writer.py`: appended `"limit_coast_counts"` as the last entry of `HOMING_LOG_COLUMNS`, recorded `f"{limit_coast_counts(SC.HOMING_SPEED_COUNTS_PER_SEC, SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2):.1f}"` (`"1.6"`) at the end of each appended row, and updated the module docstring to document the last three regime columns.
+  - `tests/test_homing_log_writer.py`: updated existing tests that checked the previous 10-column header or trailing 2 cells, and added the new acceptance tests.
+- **Verification:**
+  - `test_limit_coast_is_v_squared_over_twice_sd` (`tests/test_limit_stop.py`) proves the pure coast formula and non-positive deceleration guard.
+  - `test_homing_log_rows_record_the_limit_coast` (`tests/test_homing_log_writer.py`) proves the new last column header and `"1.6"` cell value.
+  - `test_an_old_header_gains_the_coast_column_with_empty_cells` (`tests/test_homing_log_writer.py`) proves upgrading a 10-column log pads old rows with `""` while preserving `"256000"` and writes `"1.6"` on new rows.
+  - Full CI suite (`lint` + `test (3.14)`) passed on PR #284 (after rerunning an unrelated intermittent worker crash in `tests/test_faraday_cup_tab.py`).
