@@ -1,6 +1,6 @@
 # 209: Retire the switch map
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
