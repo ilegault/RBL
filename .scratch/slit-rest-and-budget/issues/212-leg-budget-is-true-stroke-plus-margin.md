@@ -1,6 +1,6 @@
 # 212: The leg budget is each axis's true stroke plus 1000
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 **Runner:** any
 
