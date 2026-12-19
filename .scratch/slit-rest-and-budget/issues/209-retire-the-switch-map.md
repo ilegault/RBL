@@ -1,6 +1,6 @@
 # 209: Retire the switch map
 
-**Status:** in-progress
+**Status:** done
 
 **Runner:** any
 
@@ -40,17 +40,17 @@ Its old CSVs stay on disk as history.
 
 ## Acceptance criteria
 
-- [ ] Test `test_the_switch_map_modules_are_gone` in `tests/test_retired_slit_tools.py` (new):
+- [x] Test `test_the_switch_map_modules_are_gone` in `tests/test_retired_slit_tools.py` (new):
   - `importlib.util.find_spec("rbl.hardware.switch_map")` and `find_spec("rbl.services.switch_map_writer")` are both `None`
   - `rbl.hardware.galil_workers` has neither `SwitchMapRoutine` nor `SwitchMapWorker`
   - `AxisHomeRoutine` has no `back_out_of_home`
   - no name in `dir(hardware_config)` starts with `SWITCH_MAP_`
-- [ ] Test `test_stepper_motors_tab_has_no_switch_map` in `tests/test_retired_slit_tools.py`, on a `MotorTab` built on a real `Beamline` with a fake Galil:
+- [x] Test `test_stepper_motors_tab_has_no_switch_map` in `tests/test_retired_slit_tools.py`, on a `MotorTab` built on a real `Beamline` with a fake Galil:
   - no `QGroupBox` child's title contains `Switch Map`
   - no `QPushButton` child's text contains `switch map` (case-insensitive)
   - the tab has no `_switch_worker` attribute
   - `_any_homing_active()` is `False` while idle
-- [ ] Existing tests still pass (no test: CI's full suite)
+- [x] Existing tests still pass (no test: CI's full suite)
 
 **What tests may fake:** the Galil. `MotorTab` and `Beamline` are real.
 
@@ -71,3 +71,11 @@ pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_r
 Run pytest on the touched test files only (implement-ticket-parallel, section 4). CI runs the full suite on the PR.
 
 ## Comments
+
+### 2026-12-19
+Retired the switch map per ADR 0013 decision 6:
+- Deleted `src/rbl/hardware/switch_map.py`, `src/rbl/services/switch_map_writer.py`, and the 4 switch-map test files (`tests/test_switch_map.py`, `tests/test_switch_map_routine.py`, `tests/test_switch_map_tab.py`, `tests/test_switch_map_writer.py` — the 12 tests listed in `Deletes tests:`).
+- Removed `SwitchMapRoutine`, `SwitchMapWorker`, `switch_map` imports, and `AxisHomeRoutine.back_out_of_home` from `src/rbl/hardware/galil_workers.py`, and updated its module docstring.
+- Removed `SWITCH_MAP_*`, `HOME_START_BACKOFF_TRIES`, and `HOME_START_BACKOFF_COUNTS` and reworded comments in `src/rbl/config/hardware_config.py`.
+- Removed the Switch Map box, `_switch_worker`, handlers, docstring section, and `_switch_worker` conditions from `src/rbl/gui/motor_tab.py`.
+- Criterion 1 proved by `tests/test_retired_slit_tools.py::test_the_switch_map_modules_are_gone`; criterion 2 proved by `tests/test_retired_slit_tools.py::test_stepper_motors_tab_has_no_switch_map`; criterion 3 proved by PR #287 CI full suite (`lint` and `test (3.14)` green).
