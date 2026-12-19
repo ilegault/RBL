@@ -480,256 +480,43 @@ someone else's bug fix smuggled into it cannot be reviewed.
 <!-- ACTIVE-PLAN:START -->
 ## Active implementation plan
 
-_Written by the planning model on 2026-12-18 23:17. Implement this. If something in it is wrong, say so before changing course._
+_Written by the planning model on 2026-12-19 16:49. Implement this. If something in it is wrong, say so before changing course._
 
-# Rest pause, leg budget and SD on record (ADR 0013, afternoon slice)
+# Active effort: slit-rest-and-budget (the rest of ADR 0013)
 
-**Goal** - Every automated slit routine (homing, Auto-Home All, edge-return, stroke test) holds
-an axis at rest for 2.0 s before sending it any move or `HM`. A stroke leg or an `HM` that
-keeps sending steps without reaching its switch is stopped within about 1000 counts and
-reported as a stall. `SD` is sent explicitly and read back. Every edge-return CSV,
-stroke-test CSV and homing-log row records the rest pause and `SD` it ran under. Speeds do
-not change.
+This is a pointer, not the work.
 
-Binding: `docs/adr/0013-slits-rest-before-every-move-and-legs-have-a-budget.md` (new, already
-in the working tree), `docs/adr/0012-...`, `docs/adr/0011-...`, `docs/adr/0001-tests-first-and-no-muted-failures.md`.
-Glossary: `CONTEXT.md`, Slit motion: **Rest pause**, **Limit stop**, **Leg budget** (new),
-**Stall** (amended). The ADR, the two ADR status-line edits and the `CONTEXT.md` edits are
-already in the working tree, uncommitted: commit them with this change.
+- **Spec:** `.scratch/slit-rest-and-budget/spec.md`
+- **Binding ADRs:** `docs/adr/0013-slits-rest-before-every-move-and-legs-have-a-budget.md`, `docs/adr/0012-slits-homed-once-drift-measured-not-gated.md` (decision 5), `docs/adr/0001-tests-first-and-no-muted-failures.md`
+- **Glossary:** no new or changed terms (Rest pause, Limit stop, Leg budget, Thimble, True stroke as in `CONTEXT.md`)
+- **Tickets:** `.scratch/slit-rest-and-budget/issues/206` to `212`
+- **Tracker conventions:** `docs/agents/issue-tracker.md`
 
-Work on branch `rest-pause-and-leg-budget`; one PR. The developer will run the app from this
-branch at the bench before the PR merges.
+## Next
 
-**Skills** - none.
+206, 208, 210 and 211 have no blockers. Start with **206**: ticket 207 waits on it, and its rest tracker touches shared Beamline code that other screens' tests use.
 
-**Files touched**
+## Dependency graph
 
-- `src/rbl/config/hardware_config.py` - four new constants; `STROKE_TEST_MOVE_COUNTS` becomes the leg budget.
-- `src/rbl/hardware/galil_driver.py` - `startup_sequence()` sends `SD`; new `get_limit_decel()`.
-- `src/rbl/hardware/galil_workers.py` - `HomeResult.stalled`; `AxisHomeRoutine.rest_pause()`; rest pause before every motion command; `HM` budget; stroke leg budget; module docstring.
-- `src/rbl/gui/motor_tab.py` - log `_SD` on connect; a stalled home makes the axis not zeroed.
-- `src/rbl/services/edge_return_writer.py` - two new columns.
-- `src/rbl/services/stroke_test_writer.py` - two new columns.
-- `src/rbl/services/homing_log_writer.py` - two new columns; upgrade an old header in place.
-- `tests/sim_slit.py` - `stall_on_move`, `grind_on_home`, `is_moving` while grinding, `rest_before_each_motion()` helper.
-- `tests/test_stroke_test_routine.py`, `tests/test_edge_return_routine.py`, `tests/test_auto_home.py`, `tests/test_galil_protocol.py`, `tests/test_edge_return_writer.py`, `tests/test_stroke_test_writer.py`, `tests/test_homing_log_writer.py` - new tests below; one rewrite in place.
-- `docs/adr/0013-...md` (new), `docs/adr/0011-...md`, `docs/adr/0012-...md`, `CONTEXT.md` - already edited; commit only.
+- 206 Beamline refuses operator Move/Jog during the rest pause, then 207 Move/Jog buttons show the rest pause (grey bar)
+- 208 Retire Step creep, then 209 Retire the switch map (same files, serialised)
+- 210 Coast term on homing-log rows
+- 211 Thimble true strokes in slit_calibration, then 212 Leg budget = true stroke + 1000
 
-**Steps**
+No ticket is held and none is ready-for-developer.
 
-1. `src/rbl/config/hardware_config.py`, directly above `STALL_THRESHOLD_COUNTS`, add:
-   ```python
-   REST_PAUSE_S = 2.0                              # ADR 0013: at rest this long before any automated motion command
-   LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2 = 256000     # ADR 0013: SD (Galil factory value), sent on purpose
-   LEG_BUDGET_MARGIN_COUNTS = 1000                 # ADR 0013: counts allowed past the expected distance
-   FULL_STROKE_LEG_BUDGET_COUNTS = 18_000          # ADR 0013: longest stroke on 2026-12-18 was ~16,650
-   STOP_CODE_COMMANDED_END = 1                     # _SC 1: stopped at the commanded end of an independent move
-   ```
-   Change `STROKE_TEST_MOVE_COUNTS = 100_000` to `STROKE_TEST_MOVE_COUNTS = FULL_STROKE_LEG_BUDGET_COUNTS  # ADR 0013 leg budget`.
+## Requirements an implementer would treat as preferences
 
-2. `src/rbl/hardware/galil_driver.py`, `GalilController.startup_sequence`: directly after
-   `self.cmd(f"DC {rep(accel)}")` add `self.cmd(f"SD {rep(SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2)}")`.
-   Add `SD` to the docstring's "Sends:" list after AC/DC. Directly after `get_home_velocity`
-   add:
-   ```python
-   def get_limit_decel(self, axis: str) -> int:
-       """Limit-switch deceleration in counts/s^2 (MG _SDx). Sent by startup_sequence (ADR 0013)."""
-       return int(round(float(self.cmd(f"MG _SD{axis}"))))
-   ```
+- `RestTracker` (206) and `leg_budget_counts` (212) are pure: no Qt, no clock or table of their own. Tests inject the clock and swap `slit_calibration.TRUE_STROKES` at call time.
+- The rest refusal lives in Beamline (`move_axis_counts`, `jog_axis`), never only in the buttons.
+- Stop and Emergency Stop never wait for the rest pause.
+- No autouse fixture may turn the rest pause off; tests that move twice advance a fake clock.
+- Deleted tests are exactly the ones on each ticket's `Deletes tests:` line (208: 1, 209: 12, 211: 1); everything else is rewritten in place with no fewer asserts.
+- The edge-return CSV keeps its `creep_mode` column and writes `sweep`.
 
-3. `src/rbl/gui/motor_tab.py`, the connect method containing the `_HV` loop (`f"# {axis} _HV = {v} cps (HM second-stage speed; read only)"`):
-   directly after that loop add a second loop over `SC.AXIS_LETTERS`:
-   `v = self.galil.get_limit_decel(axis)`, log `f"# {axis} _SD = {v} cts/s^2 (limit-switch deceleration)"`,
-   and if `v != SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2` also log
-   `f"! {axis} _SD is {v}, expected {SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2}"`. On exception log
-   `f"! _SD for {axis}: {e}"` and continue, exactly like the `_HV` loop.
+## Deliberately not in this set
 
-4. `src/rbl/hardware/galil_workers.py`, `HomeResult`: add a last field `stalled: bool = False`.
-
-5. `AxisHomeRoutine`: add class attribute `_REST_SLICE_S = 0.1`. In `__init__` add
-   `self.last_pre_home_moved = False` and `self.last_home_move_stalled = False`. Add, under
-   "Shared wait":
-   ```python
-   def rest_pause(self) -> bool:
-       """Hold the axis at rest for REST_PAUSE_S before the next motion command (ADR 0013).
-
-       A fixed number of sleep slices, never a wall-clock deadline, because the tests patch
-       time.sleep and must be able to count the pause. Returns False as soon as cancelled.
-       """
-       for _ in range(round(SC.REST_PAUSE_S / self._REST_SLICE_S)):
-           if self._cancelled():
-               return False
-           time.sleep(self._REST_SLICE_S)
-       return True
-   ```
-   The fixed-slice form is a requirement, not a style: the routine tests patch
-   `galil_workers.time.sleep`, and a deadline loop would spin in real time.
-
-6. `AxisHomeRoutine.pre_home_move`: set `self.last_pre_home_moved = False` as its first line.
-   Directly before `g.set_speed(axis, SC.DEFAULT_SPEED_COUNTS_PER_SEC)` insert
-   `if not self.rest_pause(): return False, f"{axis}: cancelled in the pre-home move"`.
-   Directly after `g.move_relative(axis, counts)` set `self.last_pre_home_moved = True`.
-
-7. `AxisHomeRoutine.home_move`: new signature `home_move(self, speed: int, budget_counts: int | None = None)`.
-   First line: `self.last_home_move_stalled = False`. `budget = SC.FULL_STROKE_LEG_BUDGET_COUNTS if budget_counts is None else budget_counts`.
-   After the "on the home switch before the home move" check and the progress line, and
-   before `g.set_speed(axis, speed)`, in this order:
-   `td0 = int(g.get_step_count(axis))`, then
-   `if not self.rest_pause(): return False, f"{axis}: cancelled during the home move", None`.
-   (`int(...)` is required: some tests drive this with a `MagicMock` controller.)
-   Inside the `while g.is_moving(axis):` loop, after the timeout check and before
-   `time.sleep(self._SEEK_POLL_S)`:
-   ```python
-   sent = abs(int(g.get_step_count(axis)) - td0)
-   if sent > budget:
-       g.stop(axis)
-       self.wait_at_rest(timeout=15.0)
-       self.last_home_move_stalled = True
-       return (
-           False,
-           f"{axis}: stall in the home move — {sent} cts sent without reaching "
-           f"the home switch (budget {budget}) — stopped",
-           None,
-       )
-   ```
-   Update the docstring: rest pause, budget, stall.
-
-8. `AxisHomeRoutine.run`: replace `self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC)` with
-   `self.home_move(SC.HOMING_SPEED_COUNTS_PER_SEC, budget)` where
-   `budget = SC.PRE_HOME_MOVE_COUNTS + SC.LEG_BUDGET_MARGIN_COUNTS if self.last_pre_home_moved else SC.FULL_STROKE_LEG_BUDGET_COUNTS`.
-   In `_finish`, pass `stalled=self.last_home_move_stalled` to `HomeResult`.
-
-9. `AxisHomeRoutine.sweep_to_release`: after `lo = g.get_position(axis)` and before
-   `g.set_speed(axis, speed)` insert
-   `if not self.rest_pause(): return False, f"{axis}: cancelled while sweeping off the home switch", None`.
-   `creep_to_release`, `back_out_of_home` and `SwitchMapRoutine` are NOT changed (ADR 0013
-   decision 6: they are being retired).
-
-10. `EdgeReturnRoutine.run`, inside the cycle loop: directly before `g.set_speed(axis, out_speed)` insert
-    `if not home.rest_pause(): return (False, f"{axis}: edge-return cancelled after {k - 1} cycles", readings)`.
-    Replace `home.home_move(self.approach_speed)` with
-    `home.home_move(self.approach_speed, self.out_counts + SC.LEG_BUDGET_MARGIN_COUNTS)`.
-    Directly after that call, before the existing `if not ok or stop is None:` return, add:
-    ```python
-    if not ok and home.last_home_move_stalled:
-        pos = g.get_position(axis)
-        readings.append(EdgeReturnReading(
-            pos, pos, edge_lo_counts=None, edge_hi_counts=None,
-            ended_at=self._clock(), stop_code=g.get_stop_code(axis), stall=True,
-        ))
-        return False, msg, readings
-    ```
-    The stall is carried by `reading.stall` (read by `edge_return_queue.run_stalled`), never by
-    the message text.
-
-11. `StrokeTestRoutine.run`: directly before each of the two
-    `g.set_speed(axis, SC.STROKE_TEST_SPEED_COUNTS_PER_SEC)` lines insert
-    `if not home.rest_pause(): return (False, f"{axis}: stroke test cancelled after {k - 1} cycles", readings)`.
-    Out leg: replace the `if not sw["forward_switch"]:` block with: if `fcode == SC.STOP_CODE_COMMANDED_END`,
-    append `StrokeReading(fwd, fcode, None, None, stall=True, ended_at=self._clock())` and return
-    `(False, f"{axis}: stall on cycle {k}/{self.cycles} — out leg sent {SC.STROKE_TEST_MOVE_COUNTS} cts without reaching the forward limit — run stopped", readings)`;
-    otherwise return the existing soft-limit message unchanged.
-    In leg: same shape. If `rcode == SC.STOP_CODE_COMMANDED_END`, append
-    `StrokeReading(fwd, fcode, rev, rcode, stall=True, ended_at=self._clock())` and return
-    `(False, f"{axis}: stall on cycle {k}/{self.cycles} — in leg sent {SC.STROKE_TEST_MOVE_COUNTS} cts without reaching the reverse limit — run stopped", readings)`;
-    otherwise the existing message unchanged.
-    Update the class docstring and the module docstring's stroke-test and homing reasoning
-    (rest pause, leg budget, ADR 0013).
-
-12. `src/rbl/gui/motor_tab.py`:
-    - `_on_homing_done`: after `if success: self.beamline.mark_zeroed(self.axis)` add
-      `elif self._last_home_result is not None and self._last_home_result.stalled: self.beamline.clear_zeroed_axis(self.axis)`.
-    - `_on_auto_axis_finished`: as the first statement inside `if not ok:` (before the
-      `panel is None` return), add: `result = self._auto_results.get(axis)`; if
-      `result is not None and result.stalled`: `self.beamline.clear_zeroed_axis(axis)`.
-
-13. Writers. Append `"rest_pause_s"` and `"limit_decel_counts_per_sec2"` (in that order) to the
-    end of `CSV_COLUMNS` (`edge_return_writer.py`), `STROKE_CSV_COLUMNS` (`stroke_test_writer.py`)
-    and `HOMING_LOG_COLUMNS` (`homing_log_writer.py`), and write `SC.REST_PAUSE_S` and
-    `SC.LIMIT_SWITCH_DECEL_COUNTS_PER_SEC2` as the last two cells of every row
-    (`homing_log_writer.py` gains `from rbl.config import hardware_config as SC`).
-    `append_homing_log_row`: if the file exists, is non-empty, and its first row differs from
-    `HOMING_LOG_COLUMNS` but is a prefix of it, rewrite the file once with the new header and
-    every existing row padded with `""` for the missing columns, then append. Never drop or
-    reorder an existing row. Update each module docstring.
-
-14. `tests/sim_slit.py` (all new behaviour defaults off, so no existing test changes):
-    - `SimSlit.__init__`: kwargs `stall_on_move: dict[int, int] | None = None` and
-      `grind_on_home: dict[int, int] | None = None`, stored as dicts; `self.grind_remaining = 0`.
-    - `SimGalil.move_relative`: directly after `s._move_count += 1`, if `s._move_count in s.stall_on_move`:
-      `lost = min(s.stall_on_move[s._move_count], abs(delta_counts))`, `sign = 1 if delta_counts > 0 else -1`,
-      `s.offset += sign * lost`, `delta_counts -= sign * lost`; if `delta_counts == 0`: `s.stop_code = 1` and return.
-      (Commanded position advances, the jaw does not: a stall.)
-    - `SimGalil.home`: directly after `s._home_count += 1`, if `s._home_count in s.grind_on_home`:
-      `s.grind_remaining = s.grind_on_home[s._home_count]` and return without moving.
-    - `get_step_count`: if `s.grind_remaining > 0`: `step = min(400, s.grind_remaining)`,
-      `s.offset -= step`, `s.grind_remaining -= step`; then return as now.
-    - `is_moving`: `return self.slits[axis].grind_remaining > 0`.
-    - `stop`: also, if `s.grind_remaining > 0`: set it to 0 and `s.stop_code = 4`.
-    - Module-level helper:
-      ```python
-      def rest_before_each_motion(calls) -> list[float]:
-          """For each move_relative/home in `calls`, the summed ("sleep", (s,)) entries
-          immediately before it, skipping only set_speed and get_step_count entries."""
-      ```
-    - Update the module docstring.
-
-15. Tests. Each new test records sleeps with
-    `monkeypatch.setattr(galil_workers.time, "sleep", lambda s: sim.calls.append(("sleep", (s,))))`
-    where it needs them (this overrides the autouse no-sleep fixture).
-    - `tests/test_stroke_test_routine.py`:
-      `test_every_stroke_leg_starts_after_a_rest_pause` (2 cycles; every value from
-      `rest_before_each_motion` is `>= SC.REST_PAUSE_S - 1e-9`, and there is one per `move_relative`);
-      `test_stroke_legs_move_the_leg_budget` (every `move_relative` magnitude is `SC.FULL_STROKE_LEG_BUDGET_COUNTS`);
-      `test_an_out_leg_that_runs_out_its_budget_is_a_stall` (`stall_on_move={3: 20000}`: 2 readings, `readings[1].stall`, reverse fields `None`, "out leg sent 18000 cts" in msg, exactly 3 `move_relative`);
-      `test_an_in_leg_that_runs_out_its_budget_is_a_stall` (`stall_on_move={2: 20000}`: 1 reading, stall, `reverse_stop_code == 1`);
-      `test_a_cancel_during_the_rest_pause_sends_no_move` (cancelled once any sleep is recorded: no `move_relative`, msg `"C: stroke test cancelled after 0 cycles"`).
-    - `tests/test_edge_return_routine.py`:
-      `test_every_edge_return_motion_starts_after_a_rest_pause` (sweep mode, 2 cycles, sim kwargs as in `test_sweep_brackets_the_release_edge`; one value per `move_relative`/`home`, each `>= SC.REST_PAUSE_S - 1e-9`);
-      `test_a_grinding_hm_is_stopped_at_its_budget_and_ends_the_run` (`grind_on_home={2: 30000}`, out 2000: last reading `.stall`, `run_stalled(readings)`, a `stop` call, "stall in the home move" in msg, `abs(stop_counts of the stall reading - stop_counts of reading 0)` between 3000 and 3400).
-    - `tests/test_auto_home.py`:
-      `test_every_home_motion_starts_after_a_rest_pause` (`SimGalil(axes="C", start_at=-5)`: pre-home move and `home` both preceded);
-      `test_a_grinding_home_after_a_pre_home_move_stops_within_3000_counts` (`start_at=-5, grind_on_home={1: 30000}`: ok False, `result.stalled`, `zeroed_at == []`, no `define_zero`, counts sent 3000 to 3400);
-      `test_a_grinding_home_from_an_unknown_start_stops_within_18000_counts` (`start_at=2000`, `grind_on_home={1: 30000}`: sent 18000 to 18400);
-      `test_auto_home_unzeroes_an_axis_whose_home_stalled` (tab fixture: `mark_zeroed("B")`, set `tab._auto_results["B"]` to a `HomeResult` with `success=False, stalled=True`, call `_on_auto_axis_finished("B", False, "B: stall")`, assert not zeroed; also a non-stalled failure on a zeroed axis leaves it zeroed);
-      `test_connect_logs_sd_for_every_axis` (same shape as `test_connect_logs_hv_for_every_axis`, with `get_limit_decel` returning 256000 except C raising `GalilError`; also a mismatch value logs the `!` line).
-    - `tests/test_galil_protocol.py`: rewrite `TestStartupSequence.test_full_sequence_order_and_content`
-      in place (same name, no fewer asserts): insert `"SD 256000,256000,256000,256000"` after the
-      `DC` line. This is an intended change of the startup sequence (ADR 0013 decision 3), not
-      a loosened test. Add `test_get_limit_decel_queries_sd` (`{"MG _SDB": "256000.0000"}` gives `256000`).
-    - `tests/test_edge_return_writer.py`, `tests/test_stroke_test_writer.py`: one test each that the
-      last two header cells are the new column names and every row ends `"2.0", "256000"`.
-    - `tests/test_homing_log_writer.py`: a test for the new cells, and
-      `test_an_old_header_is_upgraded_in_place_and_old_rows_kept` (old 8-column header plus one
-      row, then append: header equals `HOMING_LOG_COLUMNS`, 2 rows, old row's `rest_pause_s`
-      is `""`, new row's is `"2.0"`).
-    - If an existing test asserts an exact call list that now has the new `get_step_count` read
-      before `home`, rewrite it in place to include that read (same name, no fewer asserts). Any
-      other existing test that fails is escalated per AGENTS.md, never muted.
-
-**Verification**
-
-```
-ruff check .
-python scripts/check_tests_first.py
-python tools/type_gate.py
-pytest --tb=short -q -n auto --dist loadfile --max-worker-restart=0 tests/test_stroke_test_routine.py tests/test_edge_return_routine.py tests/test_auto_home.py tests/test_galil_protocol.py tests/test_edge_return_writer.py tests/test_stroke_test_writer.py tests/test_homing_log_writer.py tests/test_sim_galil_home.py tests/test_edge_return_tab.py
-```
-
-pytest runs on the touched test files only; CI runs the full suite on the PR. Passing: all
-four commands exit 0.
-
-By hand at the bench (developer): on connect the console shows `# A _SD = 256000 ...` for all
-four axes. A stroke test shows a visible stop of about 2 s at each limit before the jaw reverses,
-and its CSV ends in `2.0,256000`. A single home pauses about 2 s after the pre-home move before
-`HM`.
-
-**Out of scope** (later ticket set, ADR 0013): rest pause and the grey progress bar on the
-Move/Jog buttons (Stepper Motors tab and Overview); removing Step creep and the switch map;
-the coast term on homing-log rows; true strokes in config replacing 18,000. Do not change any
-speed, `AC`, `DC`, `HV`, switch polarity, or `STALL_THRESHOLD_COUNTS`. Do not touch
-`creep_to_release`, `back_out_of_home` or `SwitchMapRoutine`.
-
-Previously active: the slit-home-drift set (187-205). All code tickets are done; 203, 204
-and 205 are bench tasks, `ready-for-developer`.
+- Slip rates (developer pastes them from `python -m rbl.hardware.slip_rate`).
+- Bench tickets 203-205 in `.scratch/slit-home-drift/`.
+- The intermittent CI worker crash in `tests/test_faraday_cup_tab.py`.
 <!-- ACTIVE-PLAN:END -->
